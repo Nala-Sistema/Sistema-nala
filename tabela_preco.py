@@ -519,7 +519,7 @@ def render_tab_ml(engine, perfil, usuario):
             show_ref = c3.checkbox("📊 Preços Referência", False, key=f"ml_ref_{loja}")
 
             st.caption(f"Imposto {imp_raw:.0f}% | Frete por peso e faixa de preço (tabela ML, em Configurações) em qualquer preço"
-                       f" | abaixo de R$19: no máximo metade do preço | sem peso cadastrado: R${FRETE_ML_SEM_PESO:.2f}"
+                       f" | abaixo de R\\$19: no máximo metade do preço | sem peso cadastrado: R\\${FRETE_ML_SEM_PESO:.2f}"
                        f"{' | +R$6,00 Yanni SP' if extra > 0 else ''}")
             legenda_semaforo()
             termo = filtro_busca(f"busca_ml_{loja}")
