@@ -148,6 +148,48 @@ def buscar_frete_ml(df_frete, peso_kg, preco_venda, tipo='envio_padrao'):
         return custo
     return None
 
+FRETE_ML_SEM_PESO = 6.75  # usado só quando o produto não tem peso/medidas ou a tabela não cobre
+
+def frete_ml(df_frete, peso_kg, preco_venda):
+    """Frete do ML por peso x faixa de preço (dim_frete_ml), em qualquer preço.
+    Desde 2026 o ML não cobra mais taxa fixa abaixo de R$ 79: cobra o frete da tabela."""
+    preco = round(float(preco_venda), 2) if preco_venda else preco_venda  # faixas vão até x,99
+    v = buscar_frete_ml(df_frete, peso_kg, preco) if peso_kg else None
+    return v if v is not None else FRETE_ML_SEM_PESO
+
+def _num(x):
+    """float ou None (NaN/None/0 viram None)."""
+    try:
+        if x is None or pd.isna(x):
+            return None
+        x = float(x)
+        return x if x else None
+    except (TypeError, ValueError):
+        return None
+
+def frete_para_salvar(df_frete, peso_kg, preco, tf):
+    """Só grava override quando o frete digitado difere da tabela;
+    senão grava NULL para a próxima atualização da tabela do ML chegar no preço salvo."""
+    tf = _num(tf)
+    if tf is None:
+        return None
+    return None if abs(tf - frete_ml(df_frete, peso_kg, preco)) < 0.005 else tf
+
+def preco_sugerido_ml(custo_sku, comissao_pct, imposto_pct, margem_alvo_pct, extra, df_frete, peso_kg):
+    """Preço sugerido com frete da tabela: o frete depende da faixa de preço, então itera.
+    Se oscilar na borda de faixa, fica com o maior preço (conservador)."""
+    tf = frete_ml(df_frete, peso_kg, 50.0)
+    vistos = []
+    for _ in range(6):
+        p = preco_sugerido(custo_sku, comissao_pct, tf, imposto_pct, margem_alvo_pct, extra)
+        if p is None:
+            return None
+        if p in vistos:
+            return max(vistos[vistos.index(p):])
+        vistos.append(p)
+        tf = frete_ml(df_frete, peso_kg, p)
+    return max(vistos[-2:])
+
 def buscar_frete_amazon(df_frete, peso_kg, preco_venda):
     if peso_kg is None or preco_venda is None or preco_venda <= 0 or df_frete.empty:
         return None
@@ -274,7 +316,7 @@ def processar_upload_xlsx(arquivo, colunas_esperadas):
 # RECÁLCULO EM TEMPO REAL (aplica edições do data_editor)
 # ============================================================
 
-def recalcular_margens(df, editor_key, imp_dec, extra=0, modo='simples'):
+def recalcular_margens(df, editor_key, imp_dec, extra=0, modo='simples', df_frete=None):
     """
     Recalcula margens baseado em edições pendentes no st.data_editor.
     Isso permite que o usuário veja a margem atualizada ao digitar o preço,
@@ -309,10 +351,15 @@ def recalcular_margens(df, editor_key, imp_dec, extra=0, modo='simples'):
 
         if modo == 'ml':
             # Recalcular Clássico
+            peso_r = _num(r.get('_peso')) if '_peso' in df.columns else _num(r.get('peso_kg'))
             pc = r.get('preco_cl')
             if pc and not pd.isna(pc) and pc > 0:
                 com_cl = (r.get('com_cl') or 11.5) / 100
-                tf_cl = r.get('tf_cl') or 6.75
+                # Preço mudou e o frete não foi digitado à mão → frete da tabela na nova faixa
+                if df_frete is not None and (('preco_cl' in changes and 'tf_cl' not in changes)
+                                             or _num(df.iloc[idx].get('tf_cl')) is None):
+                    df.at[df.index[idx], 'tf_cl'] = frete_ml(df_frete, peso_r, float(pc))
+                tf_cl = _num(df.iloc[idx].get('tf_cl')) or FRETE_ML_SEM_PESO
                 ma_cl, mp_cl = calcular_margem(pc, custo, com_cl, tf_cl, imp_dec, extra)
                 df.at[df.index[idx], 'mg_cl'] = mp_cl
                 df.at[df.index[idx], 'mg_abs_cl'] = ma_cl
@@ -322,7 +369,10 @@ def recalcular_margens(df, editor_key, imp_dec, extra=0, modo='simples'):
             pp = r.get('preco_pr')
             if pp and not pd.isna(pp) and pp > 0:
                 com_pr = (r.get('com_pr') or 16.5) / 100
-                tf_pr = r.get('tf_pr') or 6.75
+                if df_frete is not None and (('preco_pr' in changes and 'tf_pr' not in changes)
+                                             or _num(df.iloc[idx].get('tf_pr')) is None):
+                    df.at[df.index[idx], 'tf_pr'] = frete_ml(df_frete, peso_r, float(pp))
+                tf_pr = _num(df.iloc[idx].get('tf_pr')) or FRETE_ML_SEM_PESO
                 ma_pr, mp_pr = calcular_margem(pp, custo, com_pr, tf_pr, imp_dec, extra)
                 df.at[df.index[idx], 'mg_pr'] = mp_pr
                 df.at[df.index[idx], 'mg_abs_pr'] = ma_pr
@@ -468,7 +518,8 @@ def render_tab_ml(engine, perfil, usuario):
             show_prem = c2.checkbox("🟣 Premium (16,5%)", True, key=f"ml_pr_{loja}")
             show_ref = c3.checkbox("📊 Preços Referência", False, key=f"ml_ref_{loja}")
 
-            st.caption(f"Imposto {imp_raw:.0f}% | Taxa fixa R$6,75 (≤R$78,99) | ≥R$79 = frete obrigatório"
+            st.caption(f"Imposto {imp_raw:.0f}% | Frete por peso e faixa de preço (tabela ML, em Configurações) em qualquer preço"
+                       f" | abaixo de R$19: no máximo metade do preço | sem peso cadastrado: R${FRETE_ML_SEM_PESO:.2f}"
                        f"{' | +R$6,00 Yanni SP' if extra > 0 else ''}")
             legenda_semaforo()
             termo = filtro_busca(f"busca_ml_{loja}")
@@ -498,22 +549,22 @@ def render_tab_ml(engine, perfil, usuario):
                 row = {'sku': sku, 'produto': p['nome'], 'categoria': p['categoria'],
                        'tag': classificar_tag(qtd_v), 'real_30d': mr,
                        'custo': custo, 'mc_esp': mc_des, 'mc_min': mc_min,
-                       'peso_kg': round(peso, 2) if peso else None}
+                       'peso_kg': round(peso, 2) if peso else None,
+                       '_peso': peso}  # sem arredondar: é o que decide a faixa de frete (coluna oculta)
 
                 # --- Clássico ---
                 pc = sv_cl.get('preco')
                 com_cl = (sv_cl.get('com') or 0) * 100 if sv_cl.get('com') else 11.5
-                tf_cl = sv_cl.get('taxa') or sv_cl.get('frete') or 6.75
-                if pc and pc > 78.99:
-                    tf_cl = sv_cl.get('frete') or sv_cl.get('taxa') or (buscar_frete_ml(df_frete, peso, pc) if peso else None) or 0
+                tf_cl = _num(sv_cl.get('frete')) or _num(sv_cl.get('taxa')) or (frete_ml(df_frete, peso, pc) if pc else None)
                 ma_cl, mp_cl = calcular_margem(pc, custo, com_cl / 100, tf_cl, imp_dec, extra)
-                row.update({'preco_cl': pc, 'com_cl': round(com_cl, 1), 'tf_cl': round(tf_cl or 6.75, 2),
+                row.update({'preco_cl': pc, 'com_cl': round(com_cl, 1),
+                            'tf_cl': round(tf_cl, 2) if tf_cl is not None else None,
                             'mg_cl': mp_cl, 'mg_abs_cl': ma_cl})
 
-                # Refs Clássico (só se margens > 0)
+                # Refs Clássico (só se margens > 0) — frete da tabela na faixa do preço sugerido
                 if show_ref:
-                    row['ref_min_cl'] = preco_sugerido(custo, 0.115, 6.75, imp_dec, mc_min, extra)
-                    row['ref_esp_cl'] = preco_sugerido(custo, 0.115, 6.75, imp_dec, mc_des, extra)
+                    row['ref_min_cl'] = preco_sugerido_ml(custo, 0.115, imp_dec, mc_min, extra, df_frete, peso)
+                    row['ref_esp_cl'] = preco_sugerido_ml(custo, 0.115, imp_dec, mc_des, extra, df_frete, peso)
 
                 # Coluna separadora
                 row['_sep'] = ""
@@ -521,17 +572,16 @@ def render_tab_ml(engine, perfil, usuario):
                 # --- Premium ---
                 pp = sv_pr.get('preco')
                 com_pr = (sv_pr.get('com') or 0) * 100 if sv_pr.get('com') else 16.5
-                tf_pr = sv_pr.get('taxa') or sv_pr.get('frete') or 6.75
-                if pp and pp > 78.99:
-                    tf_pr = sv_pr.get('frete') or sv_pr.get('taxa') or (buscar_frete_ml(df_frete, peso, pp) if peso else None) or 0
+                tf_pr = _num(sv_pr.get('frete')) or _num(sv_pr.get('taxa')) or (frete_ml(df_frete, peso, pp) if pp else None)
                 ma_pr, mp_pr = calcular_margem(pp, custo, com_pr / 100, tf_pr, imp_dec, extra)
-                row.update({'preco_pr': pp, 'com_pr': round(com_pr, 1), 'tf_pr': round(tf_pr or 6.75, 2),
+                row.update({'preco_pr': pp, 'com_pr': round(com_pr, 1),
+                            'tf_pr': round(tf_pr, 2) if tf_pr is not None else None,
                             'mg_pr': mp_pr, 'mg_abs_pr': ma_pr})
 
-                # Refs Premium (só se margens > 0)
+                # Refs Premium (só se margens > 0) — frete da tabela na faixa do preço sugerido
                 if show_ref:
-                    row['ref_min_pr'] = preco_sugerido(custo, 0.165, 6.75, imp_dec, mc_min, extra)
-                    row['ref_esp_pr'] = preco_sugerido(custo, 0.165, 6.75, imp_dec, mc_des, extra)
+                    row['ref_min_pr'] = preco_sugerido_ml(custo, 0.165, imp_dec, mc_min, extra, df_frete, peso)
+                    row['ref_esp_pr'] = preco_sugerido_ml(custo, 0.165, imp_dec, mc_des, extra, df_frete, peso)
 
                 row['sinal'] = semaforo(mp_cl, p.get('margem_minima'), p.get('margem_desejavel'))
                 rows.append(row)
@@ -607,7 +657,7 @@ def render_tab_ml(engine, perfil, usuario):
                     cc[c] = None
 
             # Recalcular margens com edições pendentes
-            df = recalcular_margens(df, f"ed_ml_{loja}", imp_dec, extra, modo='ml')
+            df = recalcular_margens(df, f"ed_ml_{loja}", imp_dec, extra, modo='ml', df_frete=df_frete)
 
             edited = st.data_editor(df, column_config=cc, column_order=col_order,
                                      use_container_width=True, hide_index=True,
@@ -626,12 +676,15 @@ def render_tab_ml(engine, perfil, usuario):
                 if st.button(f"💾 Salvar — {loja}", key=f"sv_ml_{loja}"):
                     saves_cl, saves_pr = [], []
                     for _, r in edited.iterrows():
+                        peso_s = _num(r.get('_peso'))
                         if r.get('preco_cl') and r['preco_cl'] > 0:
+                            fr = frete_para_salvar(df_frete, peso_s, r['preco_cl'], r.get('tf_cl'))
                             saves_cl.append({'sku': r['sku'], 'preco_venda': r['preco_cl'],
-                                            'comissao': r.get('com_cl', 11.5), 'frete': r.get('tf_cl'), 'taxa': r.get('tf_cl')})
+                                            'comissao': r.get('com_cl', 11.5), 'frete': fr, 'taxa': fr})
                         if r.get('preco_pr') and r['preco_pr'] > 0:
+                            fr = frete_para_salvar(df_frete, peso_s, r['preco_pr'], r.get('tf_pr'))
                             saves_pr.append({'sku': r['sku'], 'preco_venda': r['preco_pr'],
-                                            'comissao': r.get('com_pr', 16.5), 'frete': r.get('tf_pr'), 'taxa': r.get('tf_pr')})
+                                            'comissao': r.get('com_pr', 16.5), 'frete': fr, 'taxa': fr})
                     cnt = (salvar_precos(engine, saves_cl, "Mercado Livre", loja, "Clássico", usuario) if saves_cl else 0) + \
                           (salvar_precos(engine, saves_pr, "Mercado Livre", loja, "Premium", usuario) if saves_pr else 0)
                     if cnt > 0:
