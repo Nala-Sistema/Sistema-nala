@@ -767,6 +767,10 @@ ACAO_COLS = ('id', 'loja', 'ciclo', 'periodo_ini', 'periodo_fim', 'ordem', 'obje
              'gravado_em')
 
 FONTES_FRESCOR = ('Vendas', 'Estoque', 'Ads', 'Config. de ads', 'Experiência')
+# Dias de idade a partir dos quais a fonte conta como atrasada (padrão 1 = não chegou hoje).
+# Experiência (saúde do anúncio) só é coletada SEG e QUI desde 27/11/2026 (dieta de minutos
+# do GitHub): o maior intervalo é qui -> seg (4 dias), então só acusa a partir de 4.
+FOLGA_FRESCOR = {'Experiência': 4}
 
 TODAS_AS_SQL = (SQL_LOJAS_ML, SQL_RESUMO, SQL_METAS, SQL_VENDAS_ANUNCIO,
                 SQL_VENDAS_ANUNCIO_SHOPEE, SQL_EXISTE_VIEWS_SHOPEE, SQL_VIEWS_SHOPEE, SQL_PONTE,
@@ -2415,7 +2419,7 @@ def avaliar_frescor(linhas, lojas, agora):
             u = ult.get((loja, fonte))
             if u is None:
                 continue
-            if pd.Timestamp(u).date() < agora.date():
+            if (agora.date() - pd.Timestamp(u).date()).days >= FOLGA_FRESCOR.get(fonte, 1):
                 nivel = 'atrasado' if agora.hour >= HORA_COLETA_COMPLETA else 'cedo'
                 avisos.append((nivel, f"{fonte}: último dado {pd.Timestamp(u):%d/%m %H:%M}"))
         out[loja] = avisos
