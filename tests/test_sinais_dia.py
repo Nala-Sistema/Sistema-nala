@@ -350,6 +350,14 @@ class ResumoEFrescor(unittest.TestCase):
         self.assertEqual(tarde[LPT], [('atrasado', 'Vendas: último dado 04/10 06:04')])
         self.assertEqual(tarde[SP], [])                       # sem dado = sem alarme
 
+    def test_frescor_experiencia_so_seg_e_qui(self):
+        # 27/11/2026: saúde do anúncio só SEG e QUI; qui -> seg = 4 dias é o maior intervalo normal
+        qui = [('Experiência', LPT, datetime(2026, 11, 26, 5, 4))]
+        dom = sd.avaliar_frescor(qui, [LPT], datetime(2026, 11, 29, 11, 0))      # 3 dias: normal
+        seg_sem_coleta = sd.avaliar_frescor(qui, [LPT], datetime(2026, 11, 30, 11, 0))  # 4 dias: atrasou
+        self.assertEqual(dom[LPT], [])
+        self.assertEqual(seg_sem_coleta[LPT], [('atrasado', 'Experiência: último dado 26/11 05:04')])
+
 
 class Permissao(unittest.TestCase):
     def test_restrito_sem_loja_nao_ve_nada_e_nao_consulta(self):
