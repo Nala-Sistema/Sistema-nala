@@ -806,6 +806,11 @@ def _area_logada(engine):
 
     # ---- ROTEAMENTO ----
     modulo = get_modulo_do_menu(aba)
+    try:
+        import cronometro
+        cronometro.marcar_modulo(modulo)
+    except Exception:
+        pass
 
     if modulo == 'inicio':
         st.title("📊 Painel de Controle")
@@ -923,16 +928,27 @@ def main():
         st.session_state.usuario = {}
 
     engine = get_engine()
-    _garantir_schema(engine)
 
-    if not st.session_state.logado:
-        total = _contar_usuarios(engine)
-        if total == 0:
-            _tela_setup_inicial(engine)
+    # Cronômetro (01/12/2026): mede cada tela; nunca derruba o app.
+    import cronometro
+    cronometro.instalar(engine)
+    cronometro.comecar(primeira_da_sessao='_crono_sessao' not in st.session_state)
+    st.session_state['_crono_sessao'] = True
+    try:
+        _garantir_schema(engine)
+
+        if not st.session_state.logado:
+            total = _contar_usuarios(engine)
+            if total == 0:
+                _tela_setup_inicial(engine)
+            else:
+                _tela_login(engine)
         else:
-            _tela_login(engine)
-    else:
-        _area_logada(engine)
+            _area_logada(engine)
+    finally:
+        _u = st.session_state.get('usuario') or {}
+        cronometro.terminar(engine, 'dev' if _is_dev_environment() else 'producao',
+                            _u.get('username') or _u.get('nome'))
 
 
 # Tudo o que as _garantir_* abaixo criam. Se já existe, a abertura não tenta
