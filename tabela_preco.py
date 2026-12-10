@@ -69,6 +69,40 @@ def carregar_frete_ml(_engine):
     with _engine.connect() as conn:
         return pd.read_sql(query, conn)
 
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_pacote_ml(_engine):
+    """Peso faturável do pacote de cada anúncio ML (vw_anuncio_pacote, coletor de estoque,
+    desde 30/11/2026), com o SKU da ponte. Vazio se a tabela ainda não existir."""
+    query = text("""
+        SELECT e.loja, e.sku, p.anuncio_id,
+               p.faturavel_informado_kg, p.faturavel_medido_kg,
+               p.peso_informado_g, p.peso_medido_g,
+               p.altura_informada_cm, p.largura_informada_cm, p.comprimento_informado_cm,
+               p.altura_medida_cm, p.largura_medida_cm, p.comprimento_medido_cm
+          FROM (SELECT DISTINCT loja, sku, anuncio_id FROM dim_estoque_anuncio
+                 WHERE loja LIKE 'ML-%%' AND sku IS NOT NULL) e
+          JOIN vw_anuncio_pacote p
+            ON p.marketplace = 'MERCADO LIVRE' AND p.loja = e.loja AND p.anuncio_id = e.anuncio_id
+    """)
+    try:
+        with _engine.connect() as conn:
+            return pd.read_sql(query, conn)
+    except Exception:
+        return pd.DataFrame(columns=['loja', 'sku', 'anuncio_id', 'faturavel_informado_kg', 'faturavel_medido_kg'])
+
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_vendas_anuncio_30d(_engine, loja):
+    """Unidades e preço médio por anúncio nos últimos 30 dias fechados (para o R$ em jogo do pacote)."""
+    query = text("""
+        SELECT codigo_anuncio AS anuncio_id, SUM(quantidade) AS unidades,
+               SUM(valor_venda_efetivo) / NULLIF(SUM(quantidade), 0) AS preco_medio
+          FROM fact_vendas_snapshot
+         WHERE loja_origem = :loja AND data_venda >= CURRENT_DATE - 30 AND data_venda < CURRENT_DATE
+         GROUP BY codigo_anuncio
+    """)
+    with _engine.connect() as conn:
+        return pd.read_sql(query, conn, params={"loja": loja})
+
 @st.cache_data(ttl=300, show_spinner=False)
 def carregar_frete_amazon(_engine, tipo):
     query = text("SELECT * FROM dim_frete_amazon WHERE tipo = :tipo ORDER BY regiao, faixa_peso_min_kg, faixa_preco_min")
@@ -189,6 +223,25 @@ def preco_sugerido_ml(custo_sku, comissao_pct, imposto_pct, margem_alvo_pct, ext
         vistos.append(p)
         tf = frete_ml(df_frete, peso_kg, p)
     return max(vistos[-2:])
+
+def peso_ml_do_sku(df_pac, loja, sku):
+    """(peso faturável kg, origem) do SKU pelos anúncios do ML: o MEDIDO pelo ML quando existe
+    (decisão do Thiago, 26/11/2026), senão o INFORMADO; anúncios da própria loja primeiro, senão
+    de qualquer loja ML. Vários anúncios: o maior (conservador). (None, None) se não houver."""
+    if df_pac is None or df_pac.empty:
+        return None, None
+    do_sku = df_pac[df_pac['sku'] == sku]
+    if do_sku.empty:
+        return None, None
+    da_loja = do_sku[do_sku['loja'] == loja]
+    base = da_loja if not da_loja.empty else do_sku
+    for col, origem in (('faturavel_medido_kg', 'ML medido · não conferido'),
+                        ('faturavel_informado_kg', 'ML informado · não conferido')):
+        v = pd.to_numeric(base[col], errors='coerce').dropna()
+        v = v[v > 0]
+        if not v.empty:
+            return float(v.max()), origem
+    return None, None
 
 def buscar_frete_amazon(df_frete, peso_kg, preco_venda):
     if peso_kg is None or preco_venda is None or preco_venda <= 0 or df_frete.empty:
@@ -480,6 +533,66 @@ def _upload_precos_widget(engine, df_prod, marketplace, loja, key_prefix, usuari
 # TAB MERCADO LIVRE
 # ============================================================
 
+DIVERGENCIA_PACOTE = 0.30   # informado × medido diferem mais de 30% no peso faturável
+
+
+def divergencias_pacote(df_pac, df_frete, vendas, loja):
+    """Anúncios da loja cujo pacote INFORMADO (por onde o ML cobra) difere do MEDIDO pelo ML,
+    com o R$ em jogo nos últimos 30 dias: (frete pelo informado − frete pelo medido) × unidades.
+    Positivo = pagamos a mais (caixa informada maior); negativo = risco (o ML pode corrigir)."""
+    if df_pac is None or df_pac.empty:
+        return pd.DataFrame()
+    d = df_pac[df_pac['loja'] == loja].drop_duplicates('anuncio_id').copy()
+    d['inf'] = pd.to_numeric(d['faturavel_informado_kg'], errors='coerce')
+    d['med'] = pd.to_numeric(d['faturavel_medido_kg'], errors='coerce')
+    d = d[(d['inf'] > 0) & (d['med'] > 0)]
+    d = d[(d['inf'] - d['med']).abs() / d['med'] > DIVERGENCIA_PACOTE]
+    if d.empty:
+        return pd.DataFrame()
+    v = vendas[['anuncio_id', 'unidades', 'preco_medio']] if vendas is not None and not vendas.empty \
+        else pd.DataFrame(columns=['anuncio_id', 'unidades', 'preco_medio'])
+    d = d.merge(v, on='anuncio_id', how='left')
+    linhas = []
+    for _, r in d.iterrows():
+        un = int(_num(r.get('unidades')) or 0)
+        preco = _num(r.get('preco_medio'))
+        f_inf = buscar_frete_ml(df_frete, float(r['inf']), preco) if preco else None
+        f_med = buscar_frete_ml(df_frete, float(r['med']), preco) if preco else None
+        em_jogo = round((f_inf - f_med) * un, 2) if f_inf is not None and f_med is not None else None
+        linhas.append({'anuncio': r['anuncio_id'], 'sku': r['sku'],
+                       'informado_kg': round(float(r['inf']), 2), 'medido_kg': round(float(r['med']), 2),
+                       'un_30d': un, 'preco_medio': round(preco, 2) if preco else None,
+                       'frete_informado': f_inf, 'frete_medido': f_med, 'em_jogo_30d': em_jogo})
+    out = pd.DataFrame(linhas)
+    return out.sort_values('em_jogo_30d', key=lambda s: pd.to_numeric(s, errors='coerce').abs().fillna(0),
+                           ascending=False)
+
+
+def render_divergencia_pacote(engine, df_pac, df_frete, loja):
+    try:
+        vendas = carregar_vendas_anuncio_30d(engine, loja)
+    except Exception:
+        vendas = pd.DataFrame()
+    div = divergencias_pacote(df_pac, df_frete, vendas, loja)
+    titulo = f"📦 Caixa informada × medida pelo ML — {len(div)} anúncio(s) com mais de 30% de diferença"
+    with st.expander(titulo, expanded=False):
+        if div.empty:
+            st.caption("Nenhuma divergência (ou o peso dos anúncios ainda não foi coletado).")
+            return
+        st.caption("O ML cobra o frete pelo pacote INFORMADO no anúncio (o maior entre peso e cubado ÷ 6000). "
+                   "Em jogo 30d positivo = pagamos a mais: corrigir peso e medidas do anúncio para o medido. "
+                   "Negativo = hoje pagamos menos, mas o ML pode corrigir e o frete sobe. Peso do ML não conferido.")
+        st.dataframe(div, hide_index=True, use_container_width=True, column_config={
+            'anuncio': "Anúncio", 'sku': "SKU",
+            'informado_kg': st.column_config.NumberColumn("Informado kg", format="%.2f"),
+            'medido_kg': st.column_config.NumberColumn("Medido ML kg", format="%.2f"),
+            'un_30d': st.column_config.NumberColumn("Un. 30d"),
+            'preco_medio': st.column_config.NumberColumn("Preço médio", format="R$ %.2f"),
+            'frete_informado': st.column_config.NumberColumn("Frete hoje", format="R$ %.2f"),
+            'frete_medido': st.column_config.NumberColumn("Frete corrigido", format="R$ %.2f"),
+            'em_jogo_30d': st.column_config.NumberColumn("Em jogo 30d", format="R$ %.2f")})
+
+
 def render_tab_ml(engine, perfil, usuario):
     st.subheader("📦 Mercado Livre")
 
@@ -504,6 +617,7 @@ def render_tab_ml(engine, perfil, usuario):
     df_prod = carregar_produtos(engine)
     df_vendas = carregar_vendas_30d(engine, tuple(lojas_list))
     df_precos = carregar_precos_salvos(engine, "Mercado Livre")
+    df_pac = carregar_pacote_ml(engine)
 
     sub_tabs = st.tabs(lojas_list)
     for idx, loja in enumerate(lojas_list):
@@ -519,7 +633,8 @@ def render_tab_ml(engine, perfil, usuario):
             show_ref = c3.checkbox("📊 Preços Referência", False, key=f"ml_ref_{loja}")
 
             st.caption(f"Imposto {imp_raw:.0f}% | Frete por peso e faixa de preço (tabela ML, em Configurações) em qualquer preço"
-                       f" | abaixo de R\\$19: no máximo metade do preço | sem peso cadastrado: R\\${FRETE_ML_SEM_PESO:.2f}"
+                       f" | abaixo de R\\$19: no máximo metade do preço | peso: o do cadastro; sem cadastro, o do"
+                       f" anúncio no ML (medido no Full, senão o informado — não conferido); sem nenhum: R\\${FRETE_ML_SEM_PESO:.2f}"
                        f"{' | +R$6,00 Yanni SP' if extra > 0 else ''}")
             legenda_semaforo()
             termo = filtro_busca(f"busca_ml_{loja}")
@@ -530,7 +645,10 @@ def render_tab_ml(engine, perfil, usuario):
                 custo = p.get('custo_sku', 0) or 0
                 mc_min = normalizar_margem(p.get('margem_minima'))
                 mc_des = normalizar_margem(p.get('margem_desejavel'))
-                peso = peso_efetivo(p.get('largura'), p.get('comprimento'), p.get('altura'), p.get('peso_bruto'))
+                peso = _num(peso_efetivo(p.get('largura'), p.get('comprimento'), p.get('altura'), p.get('peso_bruto')))
+                origem_peso = 'Cadastro' if peso else None
+                if not peso:  # cadastro sem peso: usa o pacote do anúncio no ML
+                    peso, origem_peso = peso_ml_do_sku(df_pac, loja, sku)
 
                 v = df_vendas[(df_vendas['sku'] == sku) & (df_vendas['loja'] == loja)]
                 qtd_v = int(v['qtd_vendas_30d'].sum()) if not v.empty else 0
@@ -550,6 +668,7 @@ def render_tab_ml(engine, perfil, usuario):
                        'tag': classificar_tag(qtd_v), 'real_30d': mr,
                        'custo': custo, 'mc_esp': mc_des, 'mc_min': mc_min,
                        'peso_kg': round(peso, 2) if peso else None,
+                       'origem_peso': origem_peso or 'sem peso (frete R$ 6,75)',
                        '_peso': peso}  # sem arredondar: é o que decide a faixa de frete (coluna oculta)
 
                 # --- Clássico ---
@@ -603,6 +722,7 @@ def render_tab_ml(engine, perfil, usuario):
                 'tag': st.column_config.TextColumn("🏷️", disabled=True, width="small"),
                 'real_30d': st.column_config.NumberColumn("Real 30d", format="%.1f%%", disabled=True, width="small"),
                 'peso_kg': st.column_config.NumberColumn("Peso kg", format="%.2f", disabled=True, width="small"),
+                'origem_peso': st.column_config.TextColumn("Origem peso", disabled=True, width="small"),
                 '_sep': st.column_config.TextColumn("│", disabled=True, width="tiny"),
             }
             col_order = ['sinal', 'sku', 'produto', 'categoria', 'tag', 'real_30d']
@@ -612,7 +732,7 @@ def render_tab_ml(engine, perfil, usuario):
                 cc['mc_esp'] = st.column_config.NumberColumn("MC Esp%", format="%.0f%%", disabled=True, width="tiny")
                 cc['mc_min'] = st.column_config.NumberColumn("MC Mín%", format="%.0f%%", disabled=True, width="tiny")
                 col_order += ['custo', 'mc_esp', 'mc_min']
-            col_order.append('peso_kg')
+            col_order += ['peso_kg', 'origem_peso']
 
             # BLOCO CLÁSSICO
             if show_class:
@@ -670,6 +790,8 @@ def render_tab_ml(engine, perfil, usuario):
             c4.metric("🟢", (edited['sinal'] == '🟢').sum())
             c5.metric("🟡", (edited['sinal'] == '🟡').sum())
             c6.metric("🔴", (edited['sinal'] == '🔴').sum())
+
+            render_divergencia_pacote(engine, df_pac, df_frete, loja)
 
             bc1, bc2, bc3 = st.columns(3)
             with bc1:
