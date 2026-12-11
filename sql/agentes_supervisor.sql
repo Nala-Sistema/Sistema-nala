@@ -18,9 +18,10 @@
 -- DEPOIS (PC do Thiago, chave agentes_leitura):
 --     python C:\Users\thiag\Nala-Analises\mural.py provar
 --   e no GitHub: Actions > Vigia diário > Run workflow > modo "provar" (chave do robô).
--- ATENÇÃO: se um dia a Fase 3b (agentes_fase3b_avisos.sql) for rodada de novo,
---   ela volta o gatilho do evento de alarme ao texto dela; rode ESTE arquivo
---   de novo logo depois.
+-- ATENÇÃO: se um dia a Fase 3a ou 3b (ou o DESFAZER da 3b) for rodada de novo,
+--   ela volta o gatilho do evento de alarme ao texto dela E tira o
+--   INSERT(destino) (o REVOKE ALL do schema inteiro); o supervisor passa a
+--   falhar. Rode ESTE arquivo de novo logo depois.
 --
 -- POR QUÊ
 --   Os vigias abrem alarmes, mas ninguém acompanha a resposta (em 11/12/2026:
@@ -116,13 +117,10 @@ DECLARE
     r    text;
     def  text;
 BEGIN
-    -- 5a. tipos: os 4 antigos + os 3 novos, nada além
+    -- 5a. tipos: exatamente os 4 antigos + os 3 novos (a definição inteira)
     SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint
      WHERE conrelid = 'agentes.alarme_evento'::regclass AND conname = 'alarme_evento_tipo_check';
-    IF def IS NULL
-       OR def NOT LIKE '%''aberto''%' OR def NOT LIKE '%''resposta''%' OR def NOT LIKE '%''checagem''%'
-       OR def NOT LIKE '%''fechado''%' OR def NOT LIKE '%''cobranca''%' OR def NOT LIKE '%''escalado''%'
-       OR def NOT LIKE '%''instavel''%' THEN
+    IF def IS DISTINCT FROM 'CHECK ((tipo = ANY (ARRAY[''aberto''::text, ''resposta''::text, ''checagem''::text, ''fechado''::text, ''cobranca''::text, ''escalado''::text, ''instavel''::text])))' THEN
         RAISE EXCEPTION 'tipos do evento de alarme errados: %. Nada foi gravado.', def;
     END IF;
     IF (SELECT count(*) FROM pg_constraint
