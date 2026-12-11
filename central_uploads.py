@@ -58,9 +58,9 @@ def _cached_dim_lojas():
     """Retorna DataFrame completo de dim_lojas. Cache 5 min."""
     engine = get_engine()
     try:
-        return pd.read_sql("SELECT marketplace, loja, imposto FROM dim_lojas", engine)
+        return pd.read_sql("SELECT marketplace, loja, imposto, visivel_no_painel FROM dim_lojas", engine)
     except Exception:
-        return pd.DataFrame(columns=['marketplace', 'loja', 'imposto'])
+        return pd.DataFrame(columns=['marketplace', 'loja', 'imposto', 'visivel_no_painel'])
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -651,8 +651,20 @@ def tab_processar_upload(engine):
 
     uc = _get_upload_counter()
 
+    # Loja encerrada (visivel_no_painel = FALSE, ex.: AMZ-Innovare(CPF)) não
+    # recebe upload; e marketplace em que nenhuma loja pode subir upload (todas
+    # pela API ou encerradas, ex.: Amazon desde 11/12/2026) some da lista.
+    # As abas de consulta e de apagar seguem vendo todas as lojas.
+    if 'visivel_no_painel' in df_lojas.columns:
+        df_lojas = df_lojas[df_lojas['visivel_no_painel'].ne(False)]
+    permitidas = set(fonte_dados.lojas_upload_permitidas(df_lojas['loja'].tolist()))
+    mktps = sorted(df_lojas[df_lojas['loja'].isin(permitidas)]['marketplace'].unique())
+    if not mktps:
+        st.info("ℹ️ Todas as lojas já recebem venda pela API. Nada para subir por upload.")
+        return
+
     col1, col2, col3 = st.columns(3)
-    mktp = col1.selectbox("Marketplace:", sorted(df_lojas['marketplace'].unique()), key=f"up_mktp_{uc}")
+    mktp = col1.selectbox("Marketplace:", mktps, key=f"up_mktp_{uc}")
     lojas_todas = df_lojas[df_lojas['marketplace'] == mktp]['loja'].tolist()
     # FONTE ÚNICA: loja cuja venda já vem pela API some daqui, para ninguém
     # conseguir subir upload por cima e somar a venda em dobro (ver
