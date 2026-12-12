@@ -244,7 +244,7 @@ BEGIN
         RAISE EXCEPTION 'papel agentes_vigia não existe. Nada foi aplicado.';
     END IF;
     IF to_regclass('agentes.vigia_sombra') IS NULL THEN
-        RAISE EXCEPTION 'rode antes o onda1_parte_A.sql (falta agentes.vigia_sombra). Nada foi aplicado.';
+        RAISE EXCEPTION 'a parte A não criou agentes.vigia_sombra. Nada foi aplicado.';
     END IF;
     FOREACH t IN ARRAY ARRAY['public.fact_reclamacoes', 'public.fact_reputacao_loja',
                              'public.dim_kit_composicao', 'public.dim_produtos'] LOOP
