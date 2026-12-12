@@ -1,20 +1,17 @@
 -- =============================================================================
--- DESFAZER da ONDA 1, PARTE C (C11: a aprovação dos testes vence na quinta seguinte)
+-- DESFAZER da ONDA 1 (onda1_vigias.sql). Volta C, B e A, nesta ordem, numa transação só.
 -- =============================================================================
--- ARQUIVO: C:\Users\thiag\Sistema-nala\sql\onda1_parte_C_DESFAZER.sql
--- ONDE RODAR: projeto Neon "Gestão Marketplaces" (still-shape-14526725),
---             branch "production", banco "neondb".
--- CREDENCIAL: DONO do banco (neondb_owner), no SQL Editor. Colar INTEIRO.
--- SÓ SE O MESTRE PEDIR.
--- O QUE FAZ: volta as 2 views dos testes ao que o agentes_fase3c2_testes.sql criou e
---   apaga a função teste_aprovacao_vence. Nenhum dado é apagado.
--- ATENÇÃO: isto NÃO desliga o vencimento no robô (acompanhar_testes.py faz a conta
---   sozinho): para desligar, reverter o merge de feat/onda1-testes no nala-analises.
+-- ONDE RODAR: projeto Neon "Gestão Marketplaces" (still-shape-14526725), branch
+--             "production", banco "neondb", credencial neondb_owner (SQL Editor).
+-- ANTES: voltar o código do nala-analises para antes do merge de feat/onda1.
+-- ATENÇÃO: APAGA o histórico da sombra (agentes.vigia_sombra). Os testes de escala, os
+--          alarmes e o mural não são tocados; a aprovação deixa de vencer no banco.
 -- =============================================================================
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+-- PARTE C ------------------------------------------------------------------
 DO $$
 BEGIN
     IF to_regclass('agentes.teste') IS NULL OR to_regclass('agentes.teste_evento') IS NULL THEN
@@ -131,4 +128,67 @@ BEGIN
 END
 $$;
 
+-- PARTE B ------------------------------------------------------------------
+REVOKE SELECT (marketplace, id_caso, tipo, status, motivo_codigo, motivo_nome, numero_pedido,
+               codigo_anuncio, sku, valor, item_exato, data_abertura)
+    ON public.fact_reclamacoes FROM agentes_vigia;
+REVOKE SELECT (marketplace, nivel, medalha, periodo_dias, vendas_periodo,
+               taxa_reclamacao, taxa_atraso, taxa_cancelamento)
+    ON public.fact_reputacao_loja FROM agentes_vigia;
+REVOKE SELECT (kit_sku, peca_sku, quantidade) ON public.dim_kit_composicao FROM agentes_vigia;
+REVOKE SELECT (categoria) ON public.dim_produtos FROM agentes_vigia;
+
+DO $$
+BEGIN
+    IF has_column_privilege('agentes_vigia', 'public.fact_reclamacoes', 'motivo_nome', 'SELECT')
+       OR has_column_privilege('agentes_vigia', 'public.fact_reputacao_loja', 'medalha', 'SELECT')
+       OR has_column_privilege('agentes_vigia', 'public.dim_kit_composicao', 'kit_sku', 'SELECT')
+       OR has_column_privilege('agentes_vigia', 'public.dim_produtos', 'categoria', 'SELECT') THEN
+        RAISE EXCEPTION 'sobrou leitura da parte B. Nada foi gravado.';
+    END IF;
+    IF NOT has_column_privilege('agentes_vigia', 'public.dim_produtos', 'nome', 'SELECT') THEN
+        RAISE EXCEPTION 'o robô perdeu leitura que já tinha em dim_produtos. Nada foi gravado.';
+    END IF;
+    -- com a parte A de pé, as leituras dela têm que continuar
+    IF to_regclass('agentes.vigia_sombra') IS NOT NULL
+       AND NOT (has_column_privilege('agentes_vigia', 'public.fact_reclamacoes', 'data_importacao', 'SELECT')
+                AND has_column_privilege('agentes_vigia', 'public.fact_reputacao_loja', 'data_importacao', 'SELECT')) THEN
+        RAISE EXCEPTION 'o vigia de dado atrasado (parte A) perdeu leitura. Nada foi gravado.';
+    END IF;
+END
+$$;
+
+-- PARTE A ------------------------------------------------------------------
+DROP TABLE IF EXISTS agentes.vigia_sombra;
+DROP FUNCTION IF EXISTS agentes.vigia_sombra_carimbar();
+
+REVOKE SELECT (data_captura)                 ON public.fact_estoque_diario            FROM agentes_vigia;
+REVOKE SELECT (loja, data, data_importacao)  ON public.fact_visitas_anuncio           FROM agentes_vigia;
+REVOKE SELECT (loja, data, data_importacao)  ON public.fact_saude_anuncio             FROM agentes_vigia;
+REVOKE SELECT (data_processamento)           ON public.fact_vendas_snapshot           FROM agentes_vigia;
+REVOKE SELECT (atualizado_coleta_em)         ON public.fact_pedidos_itens_marketplace FROM agentes_vigia;
+REVOKE SELECT (loja, data, data_importacao)  ON public.fact_reputacao_loja            FROM agentes_vigia;
+REVOKE SELECT (loja, data_importacao)        ON public.fact_reclamacoes               FROM agentes_vigia;
+REVOKE SELECT (loja, assunto, fonte)         ON public.dim_fonte_dados                FROM agentes_vigia;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agentes.envio WHERE motivo = 'sem_rodada') THEN
+        RAISE NOTICE 'já há aviso sem_rodada gravado: o motivo continua aceito.';
+    ELSE
+        ALTER TABLE agentes.envio DROP CONSTRAINT IF EXISTS envio_motivo_check;
+        ALTER TABLE agentes.envio ADD CONSTRAINT envio_motivo_check
+            CHECK (motivo IN ('diario','falha','atraso','teste'));
+    END IF;
+    IF to_regclass('agentes.vigia_sombra') IS NOT NULL
+       OR has_column_privilege('agentes_vigia', 'public.fact_visitas_anuncio', 'data', 'SELECT')
+       OR NOT has_column_privilege('agentes_vigia', 'public.fact_vendas_snapshot', 'margem_total', 'SELECT')
+       OR NOT has_column_privilege('agentes_vigia', 'public.fact_estoque_diario', 'full_disponivel', 'SELECT') THEN
+        RAISE EXCEPTION 'desfazer saiu do esperado. Nada foi gravado.';
+    END IF;
+END
+$$;
+
 COMMIT;
+
+SELECT 'desfeito' AS ok;
