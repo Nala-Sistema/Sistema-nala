@@ -8,7 +8,7 @@
 -- SÓ SE O MESTRE PEDIR.
 --
 -- ATENÇÃO: APAGA os testes cadastrados e todo o histórico deles (leituras,
--- resultados, checagens diárias). Não há outra cópia. Os ALARMES que o vigia dos
+-- resultados, aprovações, checagens diárias). Não há outra cópia. Os ALARMES que o vigia dos
 -- testes abriu (agentes.alarme, vigia = 'testes') FICAM: o schema é append-only;
 -- se precisar, a gestora responde nao_procede.
 -- ANTES: tirar o passo "Acompanhar testes" do vigia diário (reverter o merge de
@@ -25,27 +25,40 @@ DROP TABLE IF EXISTS agentes.teste_evento;               -- leva o gatilho, o í
 DROP TABLE IF EXISTS agentes.teste;
 DROP FUNCTION IF EXISTS agentes.teste_evento_carimbar();
 DROP FUNCTION IF EXISTS agentes.teste_carimbar();
+DROP FUNCTION IF EXISTS agentes.teste_conferir_plano(jsonb);
+DROP FUNCTION IF EXISTS agentes.teste_gasto_dia(jsonb);
 
--- o robô volta a NÃO ler preço nem config de ads (como era antes da 3c-2)
-REVOKE SELECT ON public.fact_preco_anuncio FROM agentes_vigia;
-REVOKE SELECT (marketplace, loja, anuncio_id, variacao_id, data, sku, preco_cheio, preco_final,
-               promo_tipo, promo_id, promo_inicio, promo_fim, todas_promocoes)
-    ON public.fact_preco_anuncio FROM agentes_vigia;
-REVOKE SELECT ON public.fact_ads_campanha_config FROM agentes_vigia;
-REVOKE SELECT (marketplace, loja, campanha, id_campanha, codigo_campanha, data_captura,
-               roas_objetivo, orcamento_diario, status_campanha, detalhe)
+-- o robô volta a NÃO ler a config de ads (só a 3c-2 usa)
+REVOKE SELECT (loja, id_campanha, codigo_campanha, data_captura, roas_objetivo, orcamento_diario,
+               status_campanha, detalhe)
     ON public.fact_ads_campanha_config FROM agentes_vigia;
+
+-- a foto de preço também é lida pelo vigia de promoção (vigias_dez_leitura.sql): se
+-- aquele arquivo já rodou, a leitura FICA (tirar quebraria o vigia de promoção)
+DO $$
+BEGIN
+    IF has_any_column_privilege('agentes_vigia', 'public.fact_estoque_diario', 'SELECT') THEN
+        RAISE NOTICE 'vigias novos instalados: a leitura de fact_preco_anuncio pelo robô fica.';
+    ELSE
+        REVOKE SELECT (loja, anuncio_id, variacao_id, data, sku, preco_final, promo_tipo, todas_promocoes)
+            ON public.fact_preco_anuncio FROM agentes_vigia;
+    END IF;
+END
+$$;
 
 DO $$
 BEGIN
     IF to_regclass('agentes.teste') IS NOT NULL OR to_regclass('agentes.teste_evento') IS NOT NULL
        OR to_regclass('agentes.vw_teste_status') IS NOT NULL OR to_regclass('agentes.vw_teste_ativo') IS NOT NULL
        OR to_regprocedure('agentes.teste_carimbar()') IS NOT NULL
-       OR to_regprocedure('agentes.teste_evento_carimbar()') IS NOT NULL THEN
+       OR to_regprocedure('agentes.teste_evento_carimbar()') IS NOT NULL
+       OR to_regprocedure('agentes.teste_gasto_dia(jsonb)') IS NOT NULL
+       OR to_regprocedure('agentes.teste_conferir_plano(jsonb)') IS NOT NULL THEN
         RAISE EXCEPTION 'sobrou objeto da 3c-2. Nada foi desfeito.';
     END IF;
-    IF has_any_column_privilege('agentes_vigia', 'public.fact_preco_anuncio', 'SELECT')
-       OR has_any_column_privilege('agentes_vigia', 'public.fact_ads_campanha_config', 'SELECT') THEN
+    IF has_any_column_privilege('agentes_vigia', 'public.fact_ads_campanha_config', 'SELECT')
+       OR (has_any_column_privilege('agentes_vigia', 'public.fact_preco_anuncio', 'SELECT')
+           AND NOT has_any_column_privilege('agentes_vigia', 'public.fact_estoque_diario', 'SELECT')) THEN
         RAISE EXCEPTION 'agentes_vigia ainda lê preço/config de ads. Nada foi desfeito.';
     END IF;
     RAISE NOTICE 'Fase 3c-2 desfeita (alarmes do vigia dos testes continuam no histórico).';

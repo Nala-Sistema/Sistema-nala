@@ -1,7 +1,7 @@
 -- =============================================================================
 -- BASE DOS AGENTES — FASE 3c-2: ACOMPANHAMENTO AUTOMÁTICO DOS TESTES DE ESCALA
 -- (aprovado pelo Thiago em 11/12/2026 via [MESTRE]; regras no mural #148/#149;
---  desenho no mural #267)
+--  desenho no mural #267; aprovação de gasto: decisão D4 do Thiago, #283)
 -- =============================================================================
 -- ARQUIVO: C:\Users\thiag\Sistema-nala\sql\agentes_fase3c2_testes.sql
 -- ONDE RODAR: projeto Neon "Gestão Marketplaces" (still-shape-14526725),
@@ -16,7 +16,7 @@
 -- DEPOIS: merge do ramo feat/testes-3c2 do nala-analises (acompanhar_testes.py
 --         + passo no vigia diário + mural.py teste) e a carga inicial:
 --         python C:\Users\thiag\Nala-Analises\mural.py teste carregar
---                --arquivo C:\Users\thiag\Nala-Analises\testes_carga_inicial.json --confirmar
+--                --arquivo C:\Users\thiag\Nala-Analises\testes_carga_inicial.json --de Mestre --confirmar
 --         ORDEM: este SQL PRIMEIRO. Sem ele, o passo novo do robô só dá aviso
 --         amarelo ("tabela de testes não existe") e o resto do vigia segue.
 --
@@ -37,24 +37,34 @@
 --        plano      (revisão do plano: novos degraus/datas; vale o último)
 --        resultado  deu_certo | nao_deu | mudou_plano  -> o teste SAI do
 --                   acompanhamento (depois dele só entra 'nota')
+--        aprovacao  (D4: o Thiago aprovou o gasto: R$/dia de ads, quando e onde;
+--                   só a chave do Mestre, assinada Mestre ou Thiago; vale a última)
 --        nota       (qualquer pessoa, ex.: a gestora conta o que fez)
 --        checagem   (o vigia: 1 por dia por teste, com o que mediu em medida)
 --      data_ref = o dia a que o evento se refere (leitura antiga da carga);
 --      nunca no futuro; o robô não escolhe (é hoje).
 --   3. Gatilhos: carimbam autor/hora; marketplace vem de dim_lojas; o robô
 --      (agentes_vigia) só grava 'checagem'; as sócias só 'nota'; uma checagem
---      por teste por dia; nada depois do resultado além de 'nota'.
---   4. Views (security_invoker): vw_teste_status (status, plano atual,
---      resultado, última leitura, dias sem leitura, última checagem) e
---      vw_teste_ativo (só os ativos).
+--      por teste por dia; nada depois do resultado além de 'nota'. Plano com
+--      ads ligado tem que dizer o orçamento em R$/dia (é o que se aprova).
+--   4. Views (security_invoker): vw_teste_status (status, plano em vigor,
+--      revisão pendente, aprovação, resultado, última leitura, dias sem
+--      leitura, última checagem) e vw_teste_ativo (só os em acompanhamento).
+--      status: 'esperando_aprovacao' (pede ads e o Thiago não aprovou esse
+--      valor) | 'ativo' (em acompanhamento) | 'encerrado' (tem resultado).
+--      Revisão de plano com gasto acima do aprovado não entra em vigor: vale o
+--      último plano coberto até sair a aprovação nova.
 --   5. Permissões SÓ nos objetos novos (não zera o schema: não mexe nos GRANTs
 --      das fases anteriores nem no da visão da Amazon):
 --        agentes_leitura (Mestre/Escala): SELECT + INSERT em teste e teste_evento
 --        patricia_leitura, larissa_leitura: SELECT + INSERT em teste_evento
 --          (o gatilho só deixa 'nota')
 --        agentes_vigia (robô): SELECT + INSERT em teste_evento SEM as colunas
---          resultado/plano/responde_a; e, no public, SELECT SÓ nas colunas que
---          o vigia dos testes usa de fact_preco_anuncio e fact_ads_campanha_config.
+--          resultado/plano/responde_a/aprovação; e, no public, SELECT SÓ nas colunas
+--          que o vigia dos testes usa de fact_preco_anuncio e fact_ads_campanha_config.
+--      LIMITE CONHECIDO: Mestre e Escala usam a MESMA chave (agentes_leitura). O
+--      banco impede sócias e robô de aprovar e exige a assinatura Mestre/Thiago
+--      + a referência; a diferença Mestre x Escala é pela assinatura, não por senha.
 --   6. Confere tudo no fim. Desvio => ERRO => nada fica gravado.
 --
 -- ATENÇÃO (fases antigas): rodar DE NOVO a 3b (agentes_fase3b_avisos.sql) tira
@@ -64,6 +74,8 @@
 --   precisar, rodar este arquivo outra vez logo depois.
 --
 -- TAMANHO: ~15 testes ativos x 1 checagem/dia (~2 KB) ≈ 30 KB/dia.
+-- OUTROS ARQUIVOS: agentes_supervisor.sql e vigias_dez_leitura.sql (BASE VIGIAS)
+--   podem rodar antes ou depois deste, em qualquer ordem (não se apagam).
 -- É SEGURO RODAR DE NOVO.
 -- =============================================================================
 BEGIN;
@@ -113,7 +125,8 @@ CREATE INDEX IF NOT EXISTS ix_teste_loja_anuncio ON agentes.teste (loja, anuncio
 COMMENT ON TABLE agentes.teste IS
     'Testes de escala acompanhados pelo vigia dos testes (acompanhar_testes.py), Fase 3c-2, '
     '11/12/2026. APPEND-ONLY: o plano muda por evento ''plano'' em teste_evento; o teste sai '
-    'do acompanhamento só com evento ''resultado''. anuncio = MLB/item_id ou NOVO:<SKU>.';
+    'do acompanhamento só com evento ''resultado''. Com ads no plano, só entra no acompanhamento '
+    'com evento ''aprovacao'' do Thiago (#283). anuncio = MLB/item_id ou NOVO:<SKU>.';
 COMMENT ON COLUMN agentes.teste.plano IS
     '{acoes:[{id,tipo: preco|ads|atacado|promocao|variacao|anuncio_novo|outro, inicio (data '
     'prevista, AAAA-MM-DD ou nulo = aguardando data), ...}], meta:{un_dia,tacos_max,...}, '
@@ -126,7 +139,7 @@ CREATE TABLE IF NOT EXISTS agentes.teste_evento (
     autor        text        NOT NULL DEFAULT session_user,
     de           text        NOT NULL CHECK (length(btrim(de)) BETWEEN 1 AND 60),
     teste_id     bigint      NOT NULL REFERENCES agentes.teste(id),
-    tipo         text        NOT NULL CHECK (tipo IN ('leitura','plano','resultado','nota','checagem')),
+    tipo         text        NOT NULL CHECK (tipo IN ('leitura','plano','resultado','nota','checagem','aprovacao')),
     resultado    text        CHECK (resultado IN ('deu_certo','nao_deu','mudou_plano')),
     data_ref     date        CHECK (data_ref BETWEEN DATE '2026-01-01' AND DATE '2030-12-31'),
     texto        text        CHECK (length(texto) <= 4000),
@@ -137,6 +150,14 @@ CREATE TABLE IF NOT EXISTS agentes.teste_evento (
     medida       jsonb       CHECK (medida IS NULL OR (jsonb_typeof(medida) = 'object'
                                     AND pg_column_size(medida) <= 20000)),
     responde_a   bigint      REFERENCES agentes.mural(id),
+    aprovado_por text        CHECK (aprovado_por = 'thiago'),          -- só ele aprova gasto (#283)
+    valor_dia    numeric(10,2) CHECK (valor_dia BETWEEN 0 AND 2000),   -- R$/dia de ads aprovado (teto); 0 = retira
+    referencia   text        CHECK (length(referencia) <= 300),        -- onde ele aprovou, se não está no mural
+    CONSTRAINT teste_ev_aprovacao_coerente CHECK (
+        CASE WHEN tipo = 'aprovacao'
+             THEN aprovado_por IS NOT NULL AND valor_dia IS NOT NULL AND data_ref IS NOT NULL
+                  AND (responde_a IS NOT NULL OR length(btrim(coalesce(referencia, ''))) >= 5)
+             ELSE aprovado_por IS NULL AND valor_dia IS NULL AND referencia IS NULL END),
     CONSTRAINT teste_ev_resultado_coerente CHECK ((tipo = 'resultado') = (resultado IS NOT NULL)),
     CONSTRAINT teste_ev_plano_coerente     CHECK ((tipo = 'plano') = (plano IS NOT NULL)),
     CONSTRAINT teste_ev_medida_coerente    CHECK ((tipo = 'checagem') = (medida IS NOT NULL)),
@@ -146,7 +167,42 @@ CREATE INDEX IF NOT EXISTS ix_teste_evento ON agentes.teste_evento (teste_id, ti
 
 COMMENT ON TABLE agentes.teste_evento IS
     'Eventos dos testes (Fase 3c-2): leitura, plano (revisão), resultado (encerra), nota, '
-    'checagem (o vigia, 1 por teste por dia, medida = o que mediu). APPEND-ONLY.';
+    'checagem (o vigia, 1 por teste por dia, medida = o que mediu), aprovacao (gasto de ads '
+    'aprovado pelo Thiago: valor_dia, data_ref = quando, responde_a/referencia = onde). APPEND-ONLY.';
+
+-- 2b. Quanto de ads por dia o plano pede (0 = não precisa de aprovação). Espelho do
+--     gasto_do_plano() do acompanhar_testes.py.
+CREATE OR REPLACE FUNCTION agentes.teste_gasto_dia(p jsonb)
+RETURNS numeric
+LANGUAGE sql
+IMMUTABLE
+SECURITY INVOKER
+SET search_path = pg_catalog
+AS $$
+    SELECT coalesce(sum(CASE WHEN jsonb_typeof(a->'orcamento') = 'number'
+                             THEN (a->>'orcamento')::numeric ELSE 0 END), 0)
+      FROM jsonb_array_elements(p->'acoes') a
+     WHERE a->>'tipo' = 'ads' AND coalesce(a->>'status', 'ativo') <> 'pausado'
+$$;
+
+-- plano com ads ligado sem orçamento em R$/dia não dá para aprovar: recusa
+CREATE OR REPLACE FUNCTION agentes.teste_conferir_plano(p jsonb)
+RETURNS void
+LANGUAGE plpgsql
+IMMUTABLE
+SECURITY INVOKER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p->'acoes') a
+                WHERE a->>'tipo' = 'ads' AND coalesce(a->>'status', 'ativo') <> 'pausado'
+                  AND NOT (CASE WHEN jsonb_typeof(a->'orcamento') = 'number'
+                                THEN (a->>'orcamento')::numeric > 0 ELSE false END)) THEN
+        RAISE EXCEPTION 'plano com ads ligado precisa do orcamento em R$/dia (é o que o Thiago aprova)'
+            USING ERRCODE = 'check_violation';
+    END IF;
+END
+$$;
 
 -- 3. Gatilhos -----------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION agentes.teste_carimbar()
@@ -165,6 +221,7 @@ BEGIN
         RAISE EXCEPTION 'loja "%" não existe em dim_lojas', NEW.loja USING ERRCODE = 'check_violation';
     END IF;
     NEW.marketplace := mkt;
+    PERFORM agentes.teste_conferir_plano(NEW.plano);
     RETURN NEW;
 END
 $$;
@@ -195,6 +252,18 @@ BEGIN
     ELSIF session_user IN ('patricia_leitura', 'larissa_leitura') AND NEW.tipo <> 'nota' THEN
         RAISE EXCEPTION 'a sócia grava só nota no teste (leitura, plano e resultado são da Escala/Mestre)'
             USING ERRCODE = 'check_violation';
+    END IF;
+    -- aprovação de gasto (D4, #283): só pela chave do Mestre e assinada Mestre/Thiago
+    IF NEW.tipo = 'aprovacao' AND (session_user <> 'agentes_leitura'
+            OR lower(btrim(NEW.de)) NOT IN ('mestre', 'thiago')) THEN
+        RAISE EXCEPTION 'aprovação de gasto de teste: só o Mestre ou o Thiago grava'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.tipo = 'plano' THEN
+        PERFORM agentes.teste_conferir_plano(NEW.plano);
+    END IF;
+    IF NEW.tipo = 'aprovacao' AND NEW.data_ref IS NULL THEN
+        RAISE EXCEPTION 'aprovação precisa da data em que o Thiago aprovou' USING ERRCODE = 'check_violation';
     END IF;
     NEW.data_ref := coalesce(NEW.data_ref, hoje);
     IF NEW.data_ref > hoje THEN
@@ -231,20 +300,54 @@ SELECT t.id, t.criado_em, t.autor, t.de, t.nome, t.marketplace, t.loja, t.anunci
        t.titulo, t.executa,
        coalesce(t.dono, d.dono)                                       AS dono,
        t.marco_zero,
-       coalesce(p.plano, t.plano)                                     AS plano,
-       coalesce(p.data_ref, t.marco_zero)                             AS plano_desde,
+       coalesce(v.plano, u.plano)                                     AS plano,
+       coalesce(v.desde, u.desde)                                     AS plano_desde,
        t.origem_mural,
-       CASE WHEN r.id IS NULL THEN 'ativo' ELSE 'encerrado' END       AS status,
+       CASE WHEN r.id IS NOT NULL THEN 'encerrado'
+            WHEN v.ev IS NULL     THEN 'esperando_aprovacao'
+            ELSE 'ativo' END                                          AS status,
        r.resultado, r.texto AS resultado_texto, r.data_ref AS encerrado_dia,
        l.ultima_leitura,
        (now() AT TIME ZONE 'America/Sao_Paulo')::date
-           - greatest(coalesce(l.ultima_leitura, t.marco_zero), t.marco_zero) AS dias_sem_leitura,
-       c.data_ref AS ultima_checagem_dia, c.medida AS ultima_medida
+           - greatest(l.ultima_leitura, t.marco_zero, a1.primeira)    AS dias_sem_leitura,
+       c.data_ref AS ultima_checagem_dia, c.medida AS ultima_medida,
+       -- aprovação de gasto (#283)
+       coalesce(v.gasto, u.gasto)                                     AS gasto_plano_dia,
+       ap.valor_dia AS aprovado_dia, ap.aprovado_por, ap.data_ref AS aprovado_em,
+       ap.responde_a AS aprovado_mural, ap.referencia AS aprovado_ref,
+       CASE WHEN v.gasto > 0 THEN (
+            SELECT min(e.data_ref) FROM agentes.teste_evento e
+             WHERE e.teste_id = t.id AND e.tipo = 'aprovacao' AND e.valor_dia >= v.gasto) END
+                                                                      AS aprovado_desde,
+       CASE WHEN v.ev IS NOT NULL AND v.ev <> u.ev THEN u.plano END   AS plano_pendente
   FROM agentes.teste t
   LEFT JOIN agentes.vw_loja_dono d ON d.loja = t.loja
+  -- a última aprovação do Thiago (o teto em R$/dia de ads)
   LEFT JOIN LATERAL (
-       SELECT e.plano, e.data_ref FROM agentes.teste_evento e
-        WHERE e.teste_id = t.id AND e.tipo = 'plano' ORDER BY e.id DESC LIMIT 1) p ON true
+       SELECT e.valor_dia, e.aprovado_por, e.data_ref, e.responde_a, e.referencia
+         FROM agentes.teste_evento e
+        WHERE e.teste_id = t.id AND e.tipo = 'aprovacao' ORDER BY e.id DESC LIMIT 1) ap ON true
+  LEFT JOIN LATERAL (
+       SELECT min(e.data_ref) AS primeira FROM agentes.teste_evento e
+        WHERE e.teste_id = t.id AND e.tipo = 'aprovacao') a1 ON true
+  -- u = o último plano escrito (o da criação tem ev 0); v = o último plano COBERTO
+  -- (sem ads ou com ads até o aprovado): é o que vale
+  CROSS JOIN LATERAL (
+       SELECT x.ev, x.plano, x.desde, agentes.teste_gasto_dia(x.plano) AS gasto
+         FROM (SELECT 0::bigint AS ev, t.plano AS plano, t.marco_zero AS desde
+               UNION ALL
+               SELECT e.id, e.plano, e.data_ref FROM agentes.teste_evento e
+                WHERE e.teste_id = t.id AND e.tipo = 'plano') x
+        ORDER BY x.ev DESC LIMIT 1) u
+  LEFT JOIN LATERAL (
+       SELECT y.ev, y.plano, y.desde, y.gasto
+         FROM (SELECT x.ev, x.plano, x.desde, agentes.teste_gasto_dia(x.plano) AS gasto
+                 FROM (SELECT 0::bigint AS ev, t.plano AS plano, t.marco_zero AS desde
+                       UNION ALL
+                       SELECT e.id, e.plano, e.data_ref FROM agentes.teste_evento e
+                        WHERE e.teste_id = t.id AND e.tipo = 'plano') x) y
+        WHERE y.gasto = 0 OR y.gasto <= ap.valor_dia
+        ORDER BY y.ev DESC LIMIT 1) v ON true
   LEFT JOIN LATERAL (
        SELECT e.id, e.resultado, e.texto, e.data_ref FROM agentes.teste_evento e
         WHERE e.teste_id = t.id AND e.tipo = 'resultado' ORDER BY e.id LIMIT 1) r ON true
@@ -256,9 +359,10 @@ SELECT t.id, t.criado_em, t.autor, t.de, t.nome, t.marketplace, t.loja, t.anunci
         WHERE e.teste_id = t.id AND e.tipo = 'checagem' ORDER BY e.id DESC LIMIT 1) c ON true;
 
 COMMENT ON VIEW agentes.vw_teste_status IS
-    'Cada teste com status (ativo | encerrado), plano atual (último evento plano ou o da '
-    'criação), resultado, última leitura e dias sem leitura (contados desde o marco zero '
-    'se não houver leitura), última checagem do vigia. Fase 3c-2.';
+    'Cada teste com status (esperando_aprovacao | ativo | encerrado), plano em vigor (o último '
+    'sem ads ou com ads até o valor aprovado pelo Thiago), plano_pendente (revisão esperando '
+    'aprovação), aprovação, resultado, última leitura e dias sem leitura (contados do marco zero '
+    'ou da 1ª aprovação se não houver leitura depois), última checagem do vigia. Fase 3c-2.';
 
 CREATE OR REPLACE VIEW agentes.vw_teste_ativo
 WITH (security_invoker = true) AS
@@ -280,17 +384,24 @@ GRANT USAGE ON SEQUENCE agentes.teste_id_seq TO agentes_leitura;
 
 GRANT INSERT (criado_em, autor, de, teste_id, tipo, resultado, data_ref, texto, plano, medida, responde_a)
     ON agentes.teste_evento TO agentes_leitura, patricia_leitura, larissa_leitura;
+GRANT INSERT (aprovado_por, valor_dia, referencia)
+    ON agentes.teste_evento TO agentes_leitura;              -- aprovação: só a chave do Mestre
 GRANT INSERT (criado_em, autor, de, teste_id, tipo, data_ref, texto, medida)
     ON agentes.teste_evento TO agentes_vigia;
 GRANT USAGE ON SEQUENCE agentes.teste_evento_id_seq
     TO agentes_leitura, patricia_leitura, larissa_leitura, agentes_vigia;
 
+REVOKE ALL ON FUNCTION agentes.teste_gasto_dia(jsonb), agentes.teste_conferir_plano(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION agentes.teste_gasto_dia(jsonb)
+    TO agentes_leitura, patricia_leitura, larissa_leitura, agentes_vigia;      -- a view usa
+GRANT EXECUTE ON FUNCTION agentes.teste_conferir_plano(jsonb)
+    TO agentes_leitura, patricia_leitura, larissa_leitura, agentes_vigia;      -- o gatilho usa
+
 -- o robô lê o preço e a configuração das campanhas SÓ nas colunas que usa
-GRANT SELECT (marketplace, loja, anuncio_id, variacao_id, data, sku, preco_cheio, preco_final,
-              promo_tipo, promo_id, promo_inicio, promo_fim, todas_promocoes)
+GRANT SELECT (loja, anuncio_id, variacao_id, data, sku, preco_final, promo_tipo, todas_promocoes)
     ON public.fact_preco_anuncio TO agentes_vigia;
-GRANT SELECT (marketplace, loja, campanha, id_campanha, codigo_campanha, data_captura,
-              roas_objetivo, orcamento_diario, status_campanha, detalhe)
+GRANT SELECT (loja, id_campanha, codigo_campanha, data_captura, roas_objetivo, orcamento_diario,
+              status_campanha, detalhe)
     ON public.fact_ads_campanha_config TO agentes_vigia;
 
 -- 6. Conferência -------------------------------------------------------------------
@@ -353,9 +464,28 @@ BEGIN
         RAISE EXCEPTION 'agentes_vigia com acesso errado no preço/config de ads. Nada foi gravado.';
     END IF;
 
+    -- 6c2. aprovação de gasto: só a chave do Mestre
+    FOREACH r IN ARRAY ARRAY['patricia_leitura','larissa_leitura','agentes_vigia'] LOOP
+        FOREACH t IN ARRAY ARRAY['aprovado_por','valor_dia','referencia'] LOOP
+            IF has_column_privilege(r, 'agentes.teste_evento', t, 'INSERT') THEN
+                RAISE EXCEPTION '% pode gravar aprovação (%). Nada foi gravado.', r, t;
+            END IF;
+        END LOOP;
+    END LOOP;
+    IF NOT has_column_privilege('agentes_leitura', 'agentes.teste_evento', 'valor_dia', 'INSERT')
+       OR pg_get_functiondef('agentes.teste_evento_carimbar()'::regprocedure) NOT LIKE '%só o Mestre ou o Thiago grava%' THEN
+        RAISE EXCEPTION 'aprovação de gasto sem permissão ou sem a regra no gatilho. Nada foi gravado.';
+    END IF;
+    IF agentes.teste_gasto_dia('{"acoes":[{"tipo":"ads","orcamento":20},{"tipo":"ads","orcamento":5,"status":"pausado"},{"tipo":"preco"}]}') <> 20
+       OR agentes.teste_gasto_dia('{"acoes":[{"tipo":"preco"}]}') <> 0 THEN
+        RAISE EXCEPTION 'conta do gasto do plano errada. Nada foi gravado.';
+    END IF;
+
     -- 6d. PUBLIC fora
     IF has_table_privilege('public', 'agentes.teste', 'SELECT')
-       OR has_table_privilege('public', 'agentes.teste_evento', 'SELECT') THEN
+       OR has_table_privilege('public', 'agentes.teste_evento', 'SELECT')
+       OR has_function_privilege('public', 'agentes.teste_gasto_dia(jsonb)', 'EXECUTE')
+       OR has_function_privilege('public', 'agentes.teste_conferir_plano(jsonb)', 'EXECUTE') THEN
         RAISE EXCEPTION 'PUBLIC lê os testes. Nada foi gravado.';
     END IF;
 
@@ -374,6 +504,7 @@ BEGIN
     END LOOP;
 
     RAISE NOTICE 'OK Fase 3c-2: teste + teste_evento + 2 views; robô só checagem; sócias só nota; '
+                 'gasto de ads só com aprovação do Thiago (Mestre grava); '
                  'robô lê preço e config de ads (só as colunas do vigia).';
 END
 $$;
