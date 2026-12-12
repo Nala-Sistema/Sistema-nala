@@ -74,8 +74,10 @@
 --   precisar, rodar este arquivo outra vez logo depois.
 --
 -- TAMANHO: ~15 testes ativos x 1 checagem/dia (~2 KB) ≈ 30 KB/dia.
--- OUTROS ARQUIVOS: agentes_supervisor.sql e vigias_dez_leitura.sql (BASE VIGIAS)
---   podem rodar antes ou depois deste, em qualquer ordem (não se apagam).
+-- OUTROS ARQUIVOS: precisa do vigias_dez_leitura.sql (BASE VIGIAS, já aplicado): o
+--   vigia dos testes usa a venda pelo anúncio do pedido. O DESFAZER daquele arquivo
+--   tira do robô essa leitura e a da foto de preço: depois dele, rodar este de novo
+--   NÃO basta para a venda; o passo dos testes fica vermelho (o resto do vigia segue).
 -- É SEGURO RODAR DE NOVO.
 -- =============================================================================
 BEGIN;
@@ -95,6 +97,10 @@ BEGIN
        OR to_regclass('agentes.vw_loja_dono') IS NULL OR to_regclass('public.fact_preco_anuncio') IS NULL
        OR to_regclass('public.fact_ads_campanha_config') IS NULL THEN
         RAISE EXCEPTION 'falta fase anterior (mural, alarme, loja_dono ou foto de preço). Nada foi aplicado.';
+    END IF;
+    IF NOT has_column_privilege('agentes_vigia', 'public.fact_pedidos_itens_marketplace', 'id_anuncio_plataforma', 'SELECT')
+       OR NOT has_column_privilege('agentes_vigia', 'public.fact_vendas_snapshot', 'numero_pedido', 'SELECT') THEN
+        RAISE EXCEPTION 'falta rodar vigias_dez_leitura.sql antes (o robô não lê o anúncio do pedido). Nada foi aplicado.';
     END IF;
 END
 $$;
@@ -185,7 +191,8 @@ AS $$
      WHERE a->>'tipo' = 'ads' AND coalesce(a->>'status', 'ativo') <> 'pausado'
 $$;
 
--- plano com ads ligado sem orçamento em R$/dia não dá para aprovar: recusa
+-- plano que esconderia gasto da aprovação é recusado: sem lista de ações, tipo fora da
+-- lista (ex.: 'Ads'), orçamento fora de ação de ads, ads ligado sem orçamento em R$/dia
 CREATE OR REPLACE FUNCTION agentes.teste_conferir_plano(p jsonb)
 RETURNS void
 LANGUAGE plpgsql
@@ -194,6 +201,24 @@ SECURITY INVOKER
 SET search_path = pg_catalog
 AS $$
 BEGIN
+    IF p IS NULL OR jsonb_typeof(p) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(p->'acoes') IS DISTINCT FROM 'array' THEN
+        RAISE EXCEPTION 'plano precisa ser {"acoes": [...]}' USING ERRCODE = 'check_violation';
+    END IF;
+    IF jsonb_array_length(p->'acoes') NOT BETWEEN 1 AND 20
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(p->'acoes') a
+                   WHERE jsonb_typeof(a) <> 'object'
+                      OR coalesce(a->>'tipo', '') NOT IN ('preco','ads','atacado','promocao','variacao',
+                                                          'anuncio_novo','outro')) THEN
+        RAISE EXCEPTION 'plano com ação inválida (1 a 20 ações; tipos: preco, ads, atacado, promocao, variacao, anuncio_novo, outro)'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p->'acoes') a
+                WHERE (a->>'tipo' <> 'ads' AND a->>'orcamento' IS NOT NULL)
+                   OR (a->>'tipo' = 'ads' AND coalesce(a->>'status', 'ativo') NOT IN ('ativo', 'pausado'))) THEN
+        RAISE EXCEPTION 'orcamento só em ação do tipo ads, e status do ads é ativo ou pausado'
+            USING ERRCODE = 'check_violation';
+    END IF;
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(p->'acoes') a
                 WHERE a->>'tipo' = 'ads' AND coalesce(a->>'status', 'ativo') <> 'pausado'
                   AND NOT (CASE WHEN jsonb_typeof(a->'orcamento') = 'number'
@@ -309,16 +334,13 @@ SELECT t.id, t.criado_em, t.autor, t.de, t.nome, t.marketplace, t.loja, t.anunci
        r.resultado, r.texto AS resultado_texto, r.data_ref AS encerrado_dia,
        l.ultima_leitura,
        (now() AT TIME ZONE 'America/Sao_Paulo')::date
-           - greatest(l.ultima_leitura, t.marco_zero, a1.primeira)    AS dias_sem_leitura,
+           - greatest(l.ultima_leitura, t.marco_zero, ad.desde)       AS dias_sem_leitura,
        c.data_ref AS ultima_checagem_dia, c.medida AS ultima_medida,
        -- aprovação de gasto (#283)
        coalesce(v.gasto, u.gasto)                                     AS gasto_plano_dia,
        ap.valor_dia AS aprovado_dia, ap.aprovado_por, ap.data_ref AS aprovado_em,
        ap.responde_a AS aprovado_mural, ap.referencia AS aprovado_ref,
-       CASE WHEN v.gasto > 0 THEN (
-            SELECT min(e.data_ref) FROM agentes.teste_evento e
-             WHERE e.teste_id = t.id AND e.tipo = 'aprovacao' AND e.valor_dia >= v.gasto) END
-                                                                      AS aprovado_desde,
+       ad.desde                                                       AS aprovado_desde,
        CASE WHEN v.ev IS NOT NULL AND v.ev <> u.ev THEN u.plano END   AS plano_pendente
   FROM agentes.teste t
   LEFT JOIN agentes.vw_loja_dono d ON d.loja = t.loja
@@ -327,9 +349,6 @@ SELECT t.id, t.criado_em, t.autor, t.de, t.nome, t.marketplace, t.loja, t.anunci
        SELECT e.valor_dia, e.aprovado_por, e.data_ref, e.responde_a, e.referencia
          FROM agentes.teste_evento e
         WHERE e.teste_id = t.id AND e.tipo = 'aprovacao' ORDER BY e.id DESC LIMIT 1) ap ON true
-  LEFT JOIN LATERAL (
-       SELECT min(e.data_ref) AS primeira FROM agentes.teste_evento e
-        WHERE e.teste_id = t.id AND e.tipo = 'aprovacao') a1 ON true
   -- u = o último plano escrito (o da criação tem ev 0); v = o último plano COBERTO
   -- (sem ads ou com ads até o aprovado): é o que vale
   CROSS JOIN LATERAL (
@@ -348,6 +367,14 @@ SELECT t.id, t.criado_em, t.autor, t.de, t.nome, t.marketplace, t.loja, t.anunci
                         WHERE e.teste_id = t.id AND e.tipo = 'plano') x) y
         WHERE y.gasto = 0 OR y.gasto <= ap.valor_dia
         ORDER BY y.ev DESC LIMIT 1) v ON true
+  -- desde quando o gasto do plano em vigor está aprovado: a 1ª aprovação que o cobre depois da
+  -- última que não cobria (retirada e refeita: o tempo sem aprovação não conta contra a dona)
+  LEFT JOIN LATERAL (
+       SELECT min(e.data_ref) AS desde FROM agentes.teste_evento e
+        WHERE v.gasto > 0 AND e.teste_id = t.id AND e.tipo = 'aprovacao' AND e.valor_dia >= v.gasto
+          AND e.id > coalesce((SELECT max(x.id) FROM agentes.teste_evento x
+                                WHERE x.teste_id = t.id AND x.tipo = 'aprovacao'
+                                  AND x.valor_dia < v.gasto), 0)) ad ON true
   LEFT JOIN LATERAL (
        SELECT e.id, e.resultado, e.texto, e.data_ref FROM agentes.teste_evento e
         WHERE e.teste_id = t.id AND e.tipo = 'resultado' ORDER BY e.id LIMIT 1) r ON true
@@ -362,7 +389,7 @@ COMMENT ON VIEW agentes.vw_teste_status IS
     'Cada teste com status (esperando_aprovacao | ativo | encerrado), plano em vigor (o último '
     'sem ads ou com ads até o valor aprovado pelo Thiago), plano_pendente (revisão esperando '
     'aprovação), aprovação, resultado, última leitura e dias sem leitura (contados do marco zero '
-    'ou da 1ª aprovação se não houver leitura depois), última checagem do vigia. Fase 3c-2.';
+    'ou da aprovação se não houver leitura depois), última checagem do vigia. Fase 3c-2.';
 
 CREATE OR REPLACE VIEW agentes.vw_teste_ativo
 WITH (security_invoker = true) AS
