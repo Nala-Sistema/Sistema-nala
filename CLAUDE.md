@@ -1,3 +1,11 @@
+## Cronograma: ler antes de começar
+
+Antes de propor ou construir qualquer coisa do escritório virtual (vigias, supervisor, gerentes, analistas, coletores), leia o cronograma no banco:
+
+    python C:\Users\thiag\Nala-Analises\cronograma.py ler
+
+Só o [MESTRE] grava nele. As outras sessões pedem a mudança pelo mural (`mural.py`).
+
 ## Log de Atividades — Notion
 
 Sempre que fizer commit de algo relevante (novo módulo, correção de bug, migração de banco), registre uma entrada no Log de Atividades do Notion usando o MCP do Notion disponível, com:
