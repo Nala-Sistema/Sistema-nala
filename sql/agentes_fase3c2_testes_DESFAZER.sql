@@ -12,8 +12,9 @@
 -- testes abriu (agentes.alarme, vigia = 'testes') FICAM: o schema é append-only;
 -- se precisar, a gestora responde nao_procede.
 -- ANTES: tirar o passo "Acompanhar testes" do vigia diário (reverter o merge de
--- feat/testes-3c2 no nala-analises). Se não tirar, nada quebra: o passo só dá
--- aviso amarelo ("tabela de testes não existe") e o resto do vigia segue.
+-- feat/testes-3c2 no nala-analises). Se não tirar, o passo falha
+-- ("tabela de testes não existe"): o resto do vigia segue, mas a rodada fica vermelha
+-- todo dia e a das 10:00 repete.
 -- =============================================================================
 BEGIN;
 

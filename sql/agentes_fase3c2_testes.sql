@@ -17,8 +17,9 @@
 --         + passo no vigia diário + mural.py teste) e a carga inicial:
 --         python C:\Users\thiag\Nala-Analises\mural.py teste carregar
 --                --arquivo C:\Users\thiag\Nala-Analises\testes_carga_inicial.json --de Mestre --confirmar
---         ORDEM: este SQL PRIMEIRO. Sem ele, o passo novo do robô só dá aviso
---         amarelo ("tabela de testes não existe") e o resto do vigia segue.
+--         ORDEM: este SQL PRIMEIRO. Sem ele, o passo novo do robô falha
+--         ("tabela de testes não existe"): o resto do vigia segue, mas a rodada
+--         fica vermelha e a das 10:00 repete.
 --
 -- POR QUÊ
 --   A Escala propõe testes por anúncio (preço em degraus, ads, atacado,
