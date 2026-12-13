@@ -10,6 +10,11 @@ Roda:
   - todo dia às 12h de Brasília no GitHub Actions do repo Sistema-nala
     (.github/workflows/sinais_historico.yml); não grava antes das 10h de
     Brasília (as coletas do dia podem não ter rodado);
+  - RODADA ATRASADA (13/12/2026): o GitHub soltava a agenda das 12h só na
+    madrugada seguinte (22h a 04h); antes das 10h ela saía sem gravar e o dia
+    ficava vazio (07/12 e 09 a 12/12). Agora, antes das 10h, ela grava ONTEM se
+    ontem não tem nenhum sinal gravado (mesmas ressalvas do backfill); se
+    ontem já tem, não mexe;
   - backfill pelo GitHub (Actions > "Sinais do Dia - historico diario" > Run
     workflow, campos desde/ate em AAAA-MM-DD), que roda o mesmo que:
         python jobs/historico_sinais.py --desde 2026-09-06 --ate 2026-10-06
@@ -57,17 +62,31 @@ def _data(texto):
     return datetime.strptime(texto, '%Y-%m-%d').date()
 
 
-def dias_para_gravar(agora, desde=None, ate=None):
-    """[datas]. Sem --desde: o dia de hoje (Brasília), ou [] antes das
-    HORA_MINIMA. Com --desde: de desde até `ate` (padrão: ontem)."""
+def dias_para_gravar(agora, desde=None, ate=None, ontem_gravado=True):
+    """[datas]. Sem --desde: o dia de hoje (Brasília); antes das HORA_MINIMA,
+    ontem se ontem não foi gravado (rodada atrasada), senão []. Com --desde: de
+    desde até `ate` (padrão: ontem)."""
     hoje = agora.date()
     if desde is None:
-        return [] if agora.hour < HORA_MINIMA else [hoje]
+        if agora.hour >= HORA_MINIMA:
+            return [hoje]
+        return [] if ontem_gravado else [hoje - timedelta(days=1)]
     fim = ate or (hoje - timedelta(days=1))
     if fim >= hoje:
         fim = hoje - timedelta(days=1)
     n = (fim - desde).days
     return [desde + timedelta(days=i) for i in range(n + 1)] if n >= 0 else []
+
+
+def dia_gravado(engine, dia):
+    """True se o dia já tem algum sinal em sinal_historico."""
+    conn = engine.raw_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT EXISTS (SELECT 1 FROM sinal_historico WHERE data = %s)", (dia,))
+        return bool(cur.fetchone()[0])
+    finally:
+        conn.close()
 
 
 def gravar_dia(engine, dia, mkt):
@@ -88,17 +107,27 @@ def main(argv=None, agora=None, engine=None, saida=print):
     args = ap.parse_args(argv)
 
     agora = agora or datetime.now(sd.BRT)
-    dias = dias_para_gravar(agora, args.desde, args.ate)
-    if not dias:
-        saida(f"Nada a gravar ({agora:%d/%m %H:%M} de Brasília; o job grava a partir das "
-              f"{HORA_MINIMA}h).")
-        return 0
-    if engine is None:
+    cedo = args.desde is None and agora.hour < HORA_MINIMA
+    if engine is None and (cedo or dias_para_gravar(agora, args.desde, args.ate)):
         url = os.environ.get('SINAIS_HIST_DB_URL')
         if not url:
             saida("Falta a variável SINAIS_HIST_DB_URL.")
             return 2
         engine = _Engine(url)
+    ontem_gravado = True
+    if cedo:
+        try:
+            ontem_gravado = dia_gravado(engine, agora.date() - timedelta(days=1))
+        except Exception as e:  # noqa: BLE001 — só o TIPO: repo público
+            saida(f"Não consegui ver se ontem foi gravado ({type(e).__name__}).")
+            return 1
+    dias = dias_para_gravar(agora, args.desde, args.ate, ontem_gravado)
+    if not dias:
+        saida(f"Nada a gravar ({agora:%d/%m %H:%M} de Brasília; o job grava a partir das "
+              f"{HORA_MINIMA}h, e ontem já está gravado).")
+        return 0
+    if cedo:
+        saida(f"Rodada atrasada: ontem ({dias[0]:%d/%m}) estava sem sinais, gravando ontem.")
 
     total = 0
     for dia in dias:
