@@ -1246,21 +1246,22 @@ class JobHistorico(unittest.TestCase):
         self.assertEqual(f(datetime(2026, 10, 6, 8, 0), date(2026, 10, 4), date(2026, 10, 9)),
                          [date(2026, 10, 4), date(2026, 10, 5)])         # nunca hoje/futuro
 
-    def test_rodada_atrasada_grava_ontem_so_se_ontem_esta_vazio(self):
-        for gravado, esperado in ((False, ['05/10/2026']), (True, [])):
-            dias = []
-            with mock.patch.object(self.job, 'dia_gravado', return_value=gravado) as dg, \
+    def test_rodada_atrasada_grava_ontem_so_no_marketplace_vazio(self):
+        ml, sh = sd.MARKETPLACE, sd.SHOPEE
+        for gravados, esperado in ((set(), [ml, sh]), ({ml}, [sh]), ({ml, sh}, [])):
+            feitos = []
+            with mock.patch.object(self.job, 'mkts_gravados', return_value=gravados) as mg, \
                     mock.patch.object(self.job, 'gravar_dia',
-                                      side_effect=lambda e, d, m: dias.append(f'{d:%d/%m/%Y}') or (1, 1, False)):
+                                      side_effect=lambda e, d, m: feitos.append((d, m)) or (1, 1, False)):
                 cod = self.job.main([], agora=datetime(2026, 10, 6, 3, 30), engine=object(), saida=lambda s: None)
             self.assertEqual(cod, 0)
-            dg.assert_called_once_with(mock.ANY, date(2026, 10, 5))
-            self.assertEqual(sorted(set(dias)), esperado)
+            mg.assert_called_once_with(mock.ANY, date(2026, 10, 5))
+            self.assertEqual(feitos, [(date(2026, 10, 5), m) for m in esperado])
 
     def test_depois_das_10h_nao_consulta_ontem(self):
-        with mock.patch.object(self.job, 'dia_gravado') as dg:
+        with mock.patch.object(self.job, 'mkts_gravados') as mg:
             self._rodar()
-        dg.assert_not_called()
+        mg.assert_not_called()
 
     def test_saida_so_com_contagens(self):
         cod, txt = self._rodar()
@@ -1311,7 +1312,7 @@ class JobHistorico(unittest.TestCase):
             self.assertNotIn(proibido, txt)
 
     def test_antes_das_10h_nao_grava(self):
-        with mock.patch.object(self.job, 'dia_gravado', return_value=True):
+        with mock.patch.object(self.job, 'mkts_gravados', return_value={sd.MARKETPLACE, sd.SHOPEE}):
             cod, txt = self._rodar(agora=datetime(2026, 10, 6, 9, 0),
                                    efeito=lambda e, d, m: self.fail('não devia gravar'))
         self.assertEqual(cod, 0)

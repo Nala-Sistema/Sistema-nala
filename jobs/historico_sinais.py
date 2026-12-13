@@ -12,9 +12,9 @@ Roda:
     Brasília (as coletas do dia podem não ter rodado);
   - RODADA ATRASADA (13/12/2026): o GitHub soltava a agenda das 12h só na
     madrugada seguinte (22h a 04h); antes das 10h ela saía sem gravar e o dia
-    ficava vazio (07/12 e 09 a 12/12). Agora, antes das 10h, ela grava ONTEM se
-    ontem não tem nenhum sinal gravado (mesmas ressalvas do backfill); se
-    ontem já tem, não mexe;
+    ficava vazio (07/12 e 09 a 12/12). Agora, antes das 10h, ela grava ONTEM no
+    marketplace que ficou sem nenhum sinal (mesmas ressalvas do backfill); o
+    marketplace que já tem sinal de ontem não é mexido;
   - backfill pelo GitHub (Actions > "Sinais do Dia - historico diario" > Run
     workflow, campos desde/ate em AAAA-MM-DD), que roda o mesmo que:
         python jobs/historico_sinais.py --desde 2026-09-06 --ate 2026-10-06
@@ -78,13 +78,13 @@ def dias_para_gravar(agora, desde=None, ate=None, ontem_gravado=True):
     return [desde + timedelta(days=i) for i in range(n + 1)] if n >= 0 else []
 
 
-def dia_gravado(engine, dia):
-    """True se o dia já tem algum sinal em sinal_historico."""
+def mkts_gravados(engine, dia):
+    """Marketplaces que já têm algum sinal do dia em sinal_historico."""
     conn = engine.raw_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT EXISTS (SELECT 1 FROM sinal_historico WHERE data = %s)", (dia,))
-        return bool(cur.fetchone()[0])
+        cur.execute("SELECT DISTINCT marketplace FROM sinal_historico WHERE data = %s", (dia,))
+        return {r[0] for r in cur.fetchall()}
     finally:
         conn.close()
 
@@ -114,24 +114,26 @@ def main(argv=None, agora=None, engine=None, saida=print):
             saida("Falta a variável SINAIS_HIST_DB_URL.")
             return 2
         engine = _Engine(url)
-    ontem_gravado = True
+    mkts = MARKETPLACES
     if cedo:
         try:
-            ontem_gravado = dia_gravado(engine, agora.date() - timedelta(days=1))
+            ja = mkts_gravados(engine, agora.date() - timedelta(days=1))
         except Exception as e:  # noqa: BLE001 — só o TIPO: repo público
             saida(f"Não consegui ver se ontem foi gravado ({type(e).__name__}).")
             return 1
-    dias = dias_para_gravar(agora, args.desde, args.ate, ontem_gravado)
+        mkts = tuple(m for m in MARKETPLACES if m not in ja)
+    dias = dias_para_gravar(agora, args.desde, args.ate, ontem_gravado=not mkts)
     if not dias:
         saida(f"Nada a gravar ({agora:%d/%m %H:%M} de Brasília; o job grava a partir das "
-              f"{HORA_MINIMA}h, e ontem já está gravado).")
+              f"{HORA_MINIMA}h" + (", e ontem já está gravado)." if cedo else ")."))
         return 0
     if cedo:
-        saida(f"Rodada atrasada: ontem ({dias[0]:%d/%m}) estava sem sinais, gravando ontem.")
+        saida(f"Rodada atrasada: ontem ({dias[0]:%d/%m}) estava sem sinais em {len(mkts)} "
+              f"marketplace(s), gravando ontem.")
 
     total = 0
     for dia in dias:
-        for mkt in MARKETPLACES:
+        for mkt in mkts:
             try:
                 n, n_lojas, sem_projecao = gravar_dia(engine, dia, mkt)
             except Exception as e:  # noqa: BLE001 — só o TIPO: repo público
