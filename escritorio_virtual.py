@@ -201,7 +201,7 @@ def _card_diretoria(foto):
     with st.container(border=True):
         st.markdown(f"### {VISTAS['diretoria']}")
         st.caption(f"Cronograma: {d.get('cron_prontos', 0)} de {d.get('cron_total', 0)} itens prontos")
-        st.markdown(f"**{len(d.get('esperando') or [])}** esperando o Thiago · "
+        st.markdown(f"**{len(d.get('esperando') or [])}** na construção do sistema esperando o Thiago · "
                     f"**{len(d.get('construcao') or [])}** em construção · "
                     f"**{len(d.get('cobrancas') or [])}** cobrança(s) do supervisor hoje")
         st.button("Abrir a diretoria", key="abrir_diretoria", on_click=_ir, args=("diretoria",),
@@ -291,7 +291,7 @@ def _vista_diretoria(foto):
     a, b = st.columns(2)
     with a:
         with st.container(border=True):
-            st.markdown("#### Esperando o Thiago")
+            st.markdown("#### Construção do sistema: esperando o Thiago")
             for c in d.get("esperando") or []:
                 st.markdown(f"- **{esc(c['item'])}** {esc(c['titulo'])}", unsafe_allow_html=True)
             if not d.get("esperando"):
