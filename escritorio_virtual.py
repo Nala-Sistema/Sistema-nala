@@ -193,7 +193,7 @@ def _card_gerencia(foto, g, loja):
                 f'{esc((a.get("titulo") or "")[:55])} <span style="color:#7a8193">· {esc(a.get("loja"))} · '
                 f'{esc(brl(a.get("em_jogo")))} · {esc(a.get("dono_nome"))}</span></div>' for a in top),
                 unsafe_allow_html=True)
-        st.button("Abrir a gerência", key=f"abrir_{g}", on_click=_ir, args=(g,), use_container_width=True)
+        st.button("Abrir a gerência", key=f"abrir_{g}", on_click=_ir, args=(g,), width="stretch")
 
 
 def _card_diretoria(foto):
@@ -205,13 +205,16 @@ def _card_diretoria(foto):
                     f"**{len(d.get('construcao') or [])}** em construção · "
                     f"**{len(d.get('cobrancas') or [])}** cobrança(s) do supervisor hoje")
         st.button("Abrir a diretoria", key="abrir_diretoria", on_click=_ir, args=("diretoria",),
-                  use_container_width=True)
+                  width="stretch")
 
 
 def _vista_empresa(foto, loja):
     lista = alarmes(foto, loja=loja)
-    _metricas(resumo(lista))
+    r = resumo(lista)
     k = foto.get("kpis") or {}
+    if not loja and k.get("em_jogo") is not None:   # sem filtro: o total oficial (o mesmo anúncio não conta 2x)
+        r["em_jogo"] = float(k["em_jogo"])
+    _metricas(r)
     st.caption(f"Vigias: {k.get('ligados', 0)} ligados · {k.get('sombra', 0)} em sombra (só medem, ninguém é avisado).")
     a, b = st.columns(2)
     with a:
@@ -226,7 +229,7 @@ def _lista_completa(lista, chave):
     if not lista:
         st.info("Nenhum alarme com esse filtro.")
         return
-    st.dataframe(tabela(lista), hide_index=True, use_container_width=True, key=chave,
+    st.dataframe(tabela(lista), hide_index=True, width="stretch", key=chave,
                  column_config={"R$ em jogo": st.column_config.NumberColumn(format="R$ %.0f"),
                                 "Produto": st.column_config.TextColumn(width="large"),
                                 "Situação": st.column_config.TextColumn(width="large")})
@@ -278,7 +281,7 @@ def _vista_gerencia(foto, g, loja):
                 st.markdown(chips(s.get("vigias")) or "<span style='color:#7a8193'>sem vigia ainda</span>",
                             unsafe_allow_html=True)
                 st.button("Ver os alarmes da sala", key=f"sala_{sid}", on_click=_ir, args=(g, sid),
-                          use_container_width=True)
+                          width="stretch")
     for c in ger.get("cron") or []:
         st.caption(f"Cronograma {c['item']} · {c['titulo']} · {STATUS_TXT.get(c['status'], c['status'])}")
 
@@ -307,7 +310,7 @@ def _vista_diretoria(foto):
             st.dataframe(pd.DataFrame([{"#": c["id"], "Quem": c.get("dono_nome"), "Produto": c.get("titulo"),
                                         "Loja": c.get("loja"), "SKU": c.get("sku"),
                                         "R$ em jogo": float(c.get("em_jogo") or 0)} for c in cob]),
-                         hide_index=True, use_container_width=True,
+                         hide_index=True, width="stretch",
                          column_config={"R$ em jogo": st.column_config.NumberColumn(format="R$ %.0f")})
         else:
             st.caption("Nenhuma cobrança hoje.")
