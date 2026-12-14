@@ -25,6 +25,7 @@ MODULOS = [
     'inicio', 'performance', 'skus', 'vendas', 'tags',
     'compras', 'config', 'calculadora', 'ia', 'kanban',
     'tabela_preco', 'ads', 'analise_produtos', 'sinais', 'plano_escala',
+    'escritorio',
 ]
 
 # Mapa de permissões por perfil
@@ -46,6 +47,7 @@ PERMISSOES = {
         'analise_produtos':  'completo',
         'sinais':            'completo',
         'plano_escala':      'completo',
+        'escritorio':        'leitura',   # F9: só lê a foto; todos veem a empresa toda (pergunta ao Thiago)
     },
     'CONTROLADORIA': {
         'inicio':            'completo',
@@ -63,6 +65,7 @@ PERMISSOES = {
         'analise_produtos':  'completo',
         'sinais':            'completo',
         'plano_escala':      'completo',
+        'escritorio':        'leitura',   # F9: só lê a foto; todos veem a empresa toda (pergunta ao Thiago)
     },
     'DIRETOR': {
         'inicio':            'leitura',
@@ -80,6 +83,7 @@ PERMISSOES = {
         'analise_produtos':  'leitura',
         'sinais':            'leitura',
         'plano_escala':      'leitura',
+        'escritorio':        'leitura',   # F9: só lê a foto; todos veem a empresa toda (pergunta ao Thiago)
     },
     'COMPRAS': {
         'inicio':            'completo',
@@ -97,6 +101,7 @@ PERMISSOES = {
         'analise_produtos':  'completo',
         'sinais':            'completo',
         'plano_escala':      'leitura',
+        'escritorio':        'leitura',   # F9: só lê a foto; todos veem a empresa toda (pergunta ao Thiago)
     },
     'GESTOR': {
         'inicio':            'parcial',      # filtrado por loja
@@ -114,6 +119,7 @@ PERMISSOES = {
         'analise_produtos':  'parcial',      # filtrado por loja
         'sinais':            'parcial',      # filtrado por loja; sem loja = não vê nada
         'plano_escala':      'parcial',      # filtrado por loja; sem loja = não vê nada
+        'escritorio':        'leitura',   # F9: só lê a foto; todos veem a empresa toda (pergunta ao Thiago)
     },
 }
 
@@ -136,6 +142,7 @@ COLUNAS_CUSTO_OCULTAS = [
 # Mapeamento menu → módulo interno
 MENU_MODULOS = {
     '🏠 Início':                'inicio',
+    '🏢 Escritório':            'escritorio',
     '📊 Performance':           'performance',
     '📦 SKUs':                  'skus',
     '💰 Vendas':                'vendas',

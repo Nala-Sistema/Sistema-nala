@@ -771,7 +771,11 @@ def _area_logada(engine):
         st.markdown("---")
 
         opcoes_menu = get_opcoes_menu()
-        aba = st.radio("Menu Principal:", opcoes_menu)
+        # F9: link salvo com ?tela=escritorio abre direto no Escritório (só na 1ª carga)
+        _ini = 0
+        if st.query_params.get("tela") == "escritorio" and "🏢 Escritório" in opcoes_menu:
+            _ini = opcoes_menu.index("🏢 Escritório")
+        aba = st.radio("Menu Principal:", opcoes_menu, index=_ini)
 
         st.markdown("---")
         st.caption(f"👤 {nome} ({role})")
@@ -906,6 +910,12 @@ def _area_logada(engine):
         if _is_dev_environment() or st.session_state.get('_force_reload_modules', False):
             importlib.reload(plano_escala)
         plano_escala.render(engine)
+
+    elif modulo == 'escritorio':
+        import escritorio_virtual
+        if _is_dev_environment() or st.session_state.get('_force_reload_modules', False):
+            importlib.reload(escritorio_virtual)
+        escritorio_virtual.render(engine)
 
     elif modulo == 'ads':
         mostrar_badge_filtro_loja()
