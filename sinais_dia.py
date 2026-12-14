@@ -628,6 +628,7 @@ SQL_FRESCOR = """
     SELECT 'Experiência', loja, max(data_importacao)
       FROM fact_saude_anuncio
      WHERE marketplace = %(marketplace)s AND loja = ANY(%(lojas)s) AND data >= %(ini_curto)s
+       AND tipo_sinal = 'experiencia_compra'
      GROUP BY loja
 """
 
