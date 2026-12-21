@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS agentes.restricao (
     marketplace  text        CHECK (length(marketplace) <= 40),     -- o gatilho preenche pela loja
     loja         text        CHECK (length(loja) <= 60),            -- NULL = todas as lojas (só com SKU)
     anuncio      text        CHECK (anuncio ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{2,59}$'),
-    sku          text        CHECK (sku ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{1,59}$'),
+    sku          text        CHECK (sku ~ '^[A-Za-z0-9][A-Za-z0-9_./ -]{0,58}[A-Za-z0-9_.-]$'),  -- barra e espaço só no meio; vírgula nunca
     preferida    text        CHECK (length(preferida) <= 60),       -- só priorizar_loja: a loja que vende
     motivo       text        NOT NULL CHECK (length(btrim(motivo)) BETWEEN 1 AND 2000),
     desde        date        NOT NULL DEFAULT (now() AT TIME ZONE 'America/Sao_Paulo')::date,
@@ -164,6 +164,9 @@ BEGIN
         END IF;
         IF has_column_privilege(r, 'agentes.restricao', 'id', 'INSERT') THEN
             RAISE EXCEPTION '% pode escolher o id em agentes.restricao. Nada foi gravado.', r;
+        END IF;
+        IF NOT has_sequence_privilege(r, 'agentes.restricao_id_seq', 'USAGE') THEN
+            RAISE EXCEPTION '% sem USAGE na sequência', r;
         END IF;
         IF has_sequence_privilege(r, 'agentes.restricao_id_seq', 'UPDATE') THEN
             RAISE EXCEPTION '% pode mexer na sequência de agentes.restricao. Nada foi gravado.', r;
