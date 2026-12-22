@@ -422,21 +422,18 @@ def _buscar_metricas_inicio(engine, ano_mes=None):
 
 @st.cache_data(ttl=180, show_spinner=False)
 def _buscar_metas_panorama_cached(ano_mes):
-    """Busca metas de todas as lojas para o mês. Cache 3 min."""
+    """Meta de todas as lojas que vale para o mês: cadastrada ou herdada do
+    último mês com meta (C60, regra única em performance_utils). Cache 3 min."""
     from database_utils import get_engine
+    from performance_utils import buscar_metas_lojas_vigentes
     engine = get_engine()
     try:
-        conn = engine.raw_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT loja_origem, meta_receita, modelo_projecao FROM dim_metas_loja WHERE ano_mes = %s",
-            (ano_mes,))
-        rows = cursor.fetchall()
-        cursor.close()
-        conn.close()
+        df = buscar_metas_lojas_vigentes(engine, ano_mes)
         return {
-            row[0]: {'meta_receita': float(row[1] or 0), 'modelo': row[2] or 'Linear'}
-            for row in rows
+            r['loja_origem']: {'meta_receita': float(r['meta_receita'] or 0),
+                               'modelo': r['modelo_projecao'] or 'Linear',
+                               'mes_origem': r['mes_origem']}
+            for _, r in df.iterrows()
         }
     except Exception:
         return {}
@@ -542,7 +539,8 @@ def _buscar_panorama_lojas(engine, ano_mes=None):
 
 def _renderizar_panorama(rows, metas, ano_mes, engine):
     """Renderiza tabela HTML do panorama com Meta, Projetado e Performance."""
-    from performance_utils import calcular_projecao, get_dias_vendas
+    from performance_utils import calcular_projecao, get_dias_vendas, rotulo_meta_herdada
+    lojas_meta_herdada = []  # C60: lojas cuja meta veio de outro mês
 
     # Nomes dos meses
     ano_sel, mes_sel = int(ano_mes[:4]), int(ano_mes[5:7])
@@ -681,6 +679,10 @@ def _renderizar_panorama(rows, metas, ano_mes, engine):
 
         # Formatação
         meta_html = fmt_brl_short(meta_receita) if meta_receita > 0 else '<span class="pct-zero">—</span>'
+        rotulo_herdada = rotulo_meta_herdada((meta_info or {}).get('mes_origem'), ano_mes)
+        if meta_receita > 0 and rotulo_herdada:
+            lojas_meta_herdada.append(f"{loja} ({rotulo_herdada})")
+            meta_html += f'<span class="pct-zero" title="{rotulo_herdada}"> *</span>'
         proj_html = fmt_brl_short(projetado) if projetado > 0 else '<span class="pct-zero">—</span>'
 
         html += f'''<tr>
@@ -739,6 +741,9 @@ def _renderizar_panorama(rows, metas, ano_mes, engine):
     if lojas_com_meta > 0 and lojas_com_meta < total_lojas:
         st.caption(f"ℹ️ Performance total calculada apenas sobre as {lojas_com_meta} loja(s) com meta cadastrada. "
                    f"Lojas sem meta contribuem para o faturamento e projetado geral, mas não entram no cálculo de performance.")
+    if lojas_meta_herdada:
+        st.caption("\\* Meta herdada (o mês não tem meta cadastrada; vale a do último mês com meta): "
+                   + "; ".join(lojas_meta_herdada) + ". Para mudar, cadastre na aba Performance.")
 
 
 # ============================================================
