@@ -7,6 +7,11 @@ Funções auxiliares para o módulo Performance:
 - Queries de vendas, metas, tags, histórico
 - Cálculos de projeção, performance, margem
 
+C60 (22/12/2026):
+  - Meta herdada: mês sem meta usa a do último mês com meta (loja e
+    anúncio), na leitura; auto_copiar_metas_mes_anterior virou
+    materializar_metas_herdadas (só ao salvar, não ao abrir a tela)
+
 VERSÃO 1.4 (19/04/2026):
   - FIX: Nomes de produtos faltando — reordenação da construção do set
     de anúncios: real → histórico → metas (antes: real → metas → histórico).
@@ -232,13 +237,118 @@ def salvar_meta_loja(engine, loja, marketplace, ano_mes, meta_receita, modelo='L
 
 
 # ============================================================
+# META HERDADA (C60)
+# ============================================================
+# Regra única: a meta do mês é a cadastrada no mês; se o mês não tem meta,
+# vale a do ÚLTIMO mês anterior que tiver meta (não só o mês imediatamente
+# anterior). A herança é feita na LEITURA: nada é copiado no banco. "Ter meta"
+# = meta_receita > 0 (loja) ou algum anúncio com meta_quantidade > 0 (anúncio).
+# Toda tela que lê meta usa estas funções (ou a mesma regra em SQL, em
+# sinais_dia.SQL_METAS) e mostra de qual mês a meta veio.
+
+_MESES_ABREV = ('jan', 'fev', 'mar', 'abr', 'mai', 'jun',
+                'jul', 'ago', 'set', 'out', 'nov', 'dez')
+
+
+def mes_meta_vigente(ano_mes, meses_com_meta):
+    """Mês cuja meta vale para ano_mes: o próprio, se tiver meta; senão o último
+    mês ANTERIOR com meta; None se não houver nenhum. Meses depois de ano_mes
+    são ignorados (meta de janeiro não vale para dezembro)."""
+    validos = [m for m in meses_com_meta if m and str(m) <= ano_mes]
+    return max(validos) if validos else None
+
+
+def rotulo_mes(ano_mes):
+    """'2026-11' -> 'nov/2026'."""
+    try:
+        return f"{_MESES_ABREV[int(ano_mes[5:7]) - 1]}/{ano_mes[:4]}"
+    except (ValueError, IndexError, TypeError):
+        return str(ano_mes)
+
+
+def rotulo_meta_herdada(mes_origem, ano_mes):
+    """'meta de nov/2026, herdada' quando a meta veio de outro mês; '' se é a do
+    próprio mês ou se não há meta."""
+    if not mes_origem or mes_origem == ano_mes:
+        return ''
+    return f"meta de {rotulo_mes(mes_origem)}, herdada"
+
+
+SQL_METAS_LOJA_VIGENTES = """
+    SELECT DISTINCT ON (loja_origem)
+           loja_origem, marketplace, meta_receita, modelo_projecao, ano_mes AS mes_origem
+      FROM dim_metas_loja
+     WHERE ano_mes <= %s AND meta_receita > 0
+     ORDER BY loja_origem, ano_mes DESC
+"""
+
+
+def buscar_meta_loja_vigente(engine, loja, ano_mes):
+    """Meta da loja que vale para ano_mes (cadastrada ou herdada), como dict da
+    linha de dim_metas_loja + 'mes_origem' e 'herdada'. None se a loja nunca
+    teve meta até ano_mes."""
+    df = _raw_query(engine,
+        """SELECT * FROM dim_metas_loja
+            WHERE loja_origem = %s AND ano_mes <= %s AND meta_receita > 0
+            ORDER BY ano_mes DESC LIMIT 1""",
+        (loja, ano_mes))
+    if df.empty:
+        return None
+    d = df.iloc[0].to_dict()
+    d['mes_origem'] = d['ano_mes']
+    d['herdada'] = d['ano_mes'] != ano_mes
+    return d
+
+
+def buscar_metas_lojas_vigentes(engine, ano_mes):
+    """Metas de todas as lojas que valem para ano_mes (uma linha por loja:
+    loja_origem, marketplace, meta_receita, modelo_projecao, mes_origem)."""
+    return _raw_query(engine, SQL_METAS_LOJA_VIGENTES, (ano_mes,))
+
+
+# ============================================================
 # QUERIES — METAS DE ANÚNCIO
 # ============================================================
 
 def buscar_metas_anuncio(engine, loja, ano_mes):
+    """Só as metas CADASTRADAS no mês (sem herança). Para ler a meta que vale
+    no mês, use buscar_metas_anuncio_vigentes."""
     return _raw_query(engine,
         "SELECT * FROM dim_metas_anuncio WHERE loja_origem = %s AND ano_mes = %s",
         (loja, ano_mes))
+
+
+def herdar_metas_anuncio(df, ano_mes):
+    """Ajusta as linhas de metas de outro mês para valerem em ano_mes: fica só
+    quem tem meta > 0 e o preço médio manual não passa (é do mês de origem; o
+    preço volta a ser o calculado), como fazia a antiga cópia do mês anterior."""
+    if df is None or df.empty:
+        return df
+    out = df[pd.to_numeric(df['meta_quantidade'], errors='coerce').fillna(0) > 0].copy()
+    if 'preco_medio_manual' in out.columns:
+        out['preco_medio_manual'] = None
+    out['ano_mes'] = ano_mes
+    return out.reset_index(drop=True)
+
+
+def buscar_metas_anuncio_vigentes(engine, loja, ano_mes):
+    """(df, mes_origem): metas por anúncio que valem para ano_mes. Se o mês tem
+    algum anúncio com meta > 0, são as dele (todas as linhas, como antes); senão
+    as do último mês anterior com meta, via herdar_metas_anuncio. Sem meta
+    nenhuma até ano_mes: (DataFrame vazio, None)."""
+    df = _raw_query(engine,
+        """SELECT * FROM dim_metas_anuncio
+            WHERE loja_origem = %s
+              AND ano_mes = (SELECT MAX(ano_mes) FROM dim_metas_anuncio
+                              WHERE loja_origem = %s AND ano_mes <= %s
+                                AND meta_quantidade > 0)""",
+        (loja, loja, ano_mes))
+    if df.empty:
+        return pd.DataFrame(), None
+    mes_origem = str(df.iloc[0]['ano_mes'])
+    if mes_origem != ano_mes:
+        df = herdar_metas_anuncio(df, ano_mes)
+    return df, mes_origem
 
 
 def salvar_metas_anuncio_lote(engine, metas_list):
@@ -287,24 +397,17 @@ def salvar_metas_anuncio_lote(engine, metas_list):
 
 
 # ============================================================
-# AUTO-CÓPIA DE METAS DO MÊS ANTERIOR
+# GRAVAR AS METAS HERDADAS (só quando o usuário salva)
 # ============================================================
 
-def auto_copiar_metas_mes_anterior(engine, loja, marketplace, ano_mes):
-    df_atual = _raw_query(engine,
-        "SELECT COUNT(*) as cnt FROM dim_metas_anuncio WHERE loja_origem = %s AND ano_mes = %s",
-        (loja, ano_mes))
-    if not df_atual.empty and int(df_atual.iloc[0]['cnt']) > 0:
-        return False
-
-    mes_ant = get_mes_anterior(ano_mes, 1)
-    df_ant = _raw_query(engine,
-        """SELECT codigo_anuncio, logistica, meta_quantidade, observacao
-           FROM dim_metas_anuncio
-           WHERE loja_origem = %s AND ano_mes = %s""",
-        (loja, mes_ant))
-
-    if df_ant.empty:
+def materializar_metas_herdadas(engine, loja, marketplace, ano_mes):
+    """Chamada SÓ antes de o usuário salvar metas de anúncio de um mês que está
+    herdando (C60). Grava no mês as metas herdadas, para que salvar/subir só
+    parte dos anúncios não apague a herança dos outros. Abrir a tela não grava
+    nada (antes, auto_copiar_metas_mes_anterior copiava o mês anterior ao abrir).
+    True se gravou."""
+    df_ant, mes_origem = buscar_metas_anuncio_vigentes(engine, loja, ano_mes)
+    if df_ant.empty or mes_origem is None or mes_origem == ano_mes:
         return False
 
     metas = []
@@ -648,8 +751,8 @@ def buscar_resumo_geral(engine, ano_mes):
     """
     df_vendas = _raw_query(engine, sql, (primeiro, ultimo))
 
-    sql_metas = "SELECT loja_origem, marketplace, meta_receita, modelo_projecao FROM dim_metas_loja WHERE ano_mes = %s"
-    df_metas = _raw_query(engine, sql_metas, (ano_mes,))
+    # Meta que vale no mês: cadastrada ou herdada (C60); traz mes_origem.
+    df_metas = buscar_metas_lojas_vigentes(engine, ano_mes)
 
     sql_dev = """
         SELECT loja_origem, marketplace_origem,
@@ -689,8 +792,8 @@ def construir_tabela_performance(engine, loja, marketplace, ano_mes, modelo_proj
     # 1. Realizados do mês
     df_real = buscar_realizados_mes(engine, loja, ano_mes, marketplace, data_fim=data_fim)
 
-    # 2. Metas do mês
-    df_metas = buscar_metas_anuncio(engine, loja, ano_mes)
+    # 2. Metas do mês (cadastradas ou herdadas do último mês com meta — C60)
+    df_metas, _mes_meta = buscar_metas_anuncio_vigentes(engine, loja, ano_mes)
 
     # 3. Preço médio calculado do mês anterior
     precos_calculados = buscar_preco_medio_mes_anterior(engine, loja, ano_mes, marketplace)

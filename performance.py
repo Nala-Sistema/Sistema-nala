@@ -4,6 +4,10 @@ Versão: 1.7 (19/04/2026)
 
 Módulo de acompanhamento de metas mensais por loja e por anúncio.
 
+C60 (22/12/2026):
+  - Meta herdada: mês sem meta usa a do último mês com meta (loja e anúncio)
+    e a tela diz de qual mês veio; abrir a loja não copia mais metas no banco
+
 VERSÃO 1.7 (19/04/2026):
   - FIX: Templates zerado/preenchido agora são iguais à tabela completa
   - Removido botão "Download Tabela" separado (template preenchido faz essa função)
@@ -27,11 +31,12 @@ from database_utils import get_engine
 from performance_utils import (
     MODELOS_PROJECAO, get_ano_mes, get_mes_anterior, get_dias_vendas,
     get_primeiro_ultimo_dia, calcular_projecao, calcular_performance,
-    buscar_lojas_por_marketplace, buscar_meta_loja, salvar_meta_loja,
-    buscar_metas_anuncio, salvar_metas_anuncio_lote,
+    buscar_lojas_por_marketplace, buscar_meta_loja_vigente, salvar_meta_loja,
+    buscar_metas_anuncio_vigentes, salvar_metas_anuncio_lote,
     buscar_resumo_geral, construir_tabela_performance,
     buscar_opcoes_tags, buscar_realizados_mes,
-    buscar_ultimo_dia_vendas, auto_copiar_metas_mes_anterior,
+    buscar_ultimo_dia_vendas, materializar_metas_herdadas,
+    rotulo_meta_herdada, rotulo_mes,
 )
 
 # ============================================================
@@ -107,25 +112,21 @@ def _seletor_mes():
 # ============================================================
 
 def _render_meta_loja(engine, loja, marketplace, ano_mes):
-    meta_info = buscar_meta_loja(engine, loja, ano_mes)
+    # C60: a meta que vale é a cadastrada no mês ou, sem ela, a do último mês
+    # com meta. A herdada já conta em toda a tela; salvar só a fixa neste mês.
+    meta_info = buscar_meta_loja_vigente(engine, loja, ano_mes)
 
-    usando_fallback = False
     if meta_info is None:
-        mes_ant = get_mes_anterior(ano_mes, 1)
-        meta_info_ant = buscar_meta_loja(engine, loja, mes_ant)
-        if meta_info_ant:
-            meta_atual = float(meta_info_ant['meta_receita'])
-            modelo_atual = meta_info_ant.get('modelo_projecao', 'Linear')
-            usando_fallback = True
-        else:
-            meta_atual = 0.0
-            modelo_atual = 'Linear'
+        meta_atual = 0.0
+        modelo_atual = 'Linear'
     else:
         meta_atual = float(meta_info['meta_receita'])
-        modelo_atual = meta_info.get('modelo_projecao', 'Linear')
+        modelo_atual = meta_info.get('modelo_projecao') or 'Linear'
 
-    if usando_fallback:
-        st.info("ℹ️ Meta pré-preenchida com o valor do mês anterior. Clique em Salvar Meta para confirmar.")
+    rotulo = rotulo_meta_herdada((meta_info or {}).get('mes_origem'), ano_mes)
+    if rotulo:
+        st.info(f"ℹ️ Este mês não tem meta cadastrada: vale a {rotulo}. "
+                "Para mudar, edite e clique em Salvar Meta.")
 
     col1, col2, col3 = st.columns([2, 1, 1])
     with col1:
@@ -191,7 +192,11 @@ def _render_resumo_loja(engine, loja, marketplace, ano_mes, meta_receita, modelo
         progresso = min(fat_realizado / meta_receita, 1.0)
         st.progress(progresso, text=f"Realizado: {progresso*100:.1f}% da meta")
 
-    df_metas = buscar_metas_anuncio(engine, loja, ano_mes)
+    df_metas, mes_meta_anuncio = buscar_metas_anuncio_vigentes(engine, loja, ano_mes)
+    if mes_meta_anuncio and mes_meta_anuncio != ano_mes:
+        st.caption(f"📋 Metas por anúncio: este mês não tem metas cadastradas; valem as "
+                   f"de {rotulo_mes(mes_meta_anuncio)}, herdadas. Salvar a tabela ou "
+                   f"subir a planilha grava neste mês.")
     if not df_metas.empty and meta_receita > 0:
         from performance_utils import buscar_preco_medio_mes_anterior
         precos = buscar_preco_medio_mes_anterior(engine, loja, ano_mes, marketplace)
@@ -328,6 +333,9 @@ def _processar_upload_metas(arquivo, loja, marketplace, ano_mes, is_amazon, engi
     if not metas:
         return 0, "Nenhuma meta válida encontrada no arquivo."
 
+    # C60: mês herdando metas — grava antes a herança, para a planilha com só
+    # parte dos anúncios não apagar a meta herdada dos outros.
+    materializar_metas_herdadas(engine, loja, marketplace, ano_mes)
     result = salvar_metas_anuncio_lote(engine, metas)
 
     # Salvar tags (se coluna Tag estava no upload)
@@ -620,10 +628,8 @@ def _render_tab_marketplace(engine, marketplace, ano_mes):
 
     st.markdown(f"### 🏪 {loja}")
 
-    copiou = auto_copiar_metas_mes_anterior(engine, loja, marketplace, ano_mes)
-    if copiou:
-        st.toast(f"📋 Metas do mês anterior copiadas para {loja}", icon="📋")
-
+    # C60: abrir a tela não copia mais metas no banco; o mês sem meta herda na
+    # leitura (performance_utils.buscar_metas_anuncio_vigentes).
     meta_receita, modelo = _render_meta_loja(engine, loja, marketplace, ano_mes)
 
     modelo, dias_vendas, dias_mes = _render_resumo_loja(engine, loja, marketplace, ano_mes, meta_receita, modelo)
@@ -658,11 +664,13 @@ def _render_tab_geral(engine, ano_mes):
 
         meta_receita = 0
         modelo = 'Linear'
+        origem_meta = ''
         if not df_metas.empty:
             m = df_metas[df_metas['loja_origem'] == loja]
             if not m.empty:
                 meta_receita = float(m.iloc[0]['meta_receita'])
-                modelo = m.iloc[0].get('modelo_projecao', 'Linear')
+                modelo = m.iloc[0].get('modelo_projecao') or 'Linear'
+                origem_meta = rotulo_meta_herdada(m.iloc[0].get('mes_origem'), ano_mes)
 
         fat_real = 0
         if not df_vendas.empty:
@@ -693,6 +701,7 @@ def _render_tab_geral(engine, ano_mes):
             'Últ. Venda': ult_venda_fmt,
             'Dia': dias_vendas,
             'Meta': meta_receita,
+            'Origem da meta': origem_meta or ('cadastrada' if meta_receita > 0 else '—'),
             'Realizado': round(fat_liquido, 2),
             'Projeção': round(proj, 2),
             'Modelo': modelo,

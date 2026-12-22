@@ -380,10 +380,14 @@ SQL_RESUMO = """
      GROUP BY loja_origem
 """
 
+# Meta que vale no mês (C60): a cadastrada ou, sem ela, a do último mês com meta.
+# Mesma regra de performance_utils.SQL_METAS_LOJA_VIGENTES; mes_origem diz de onde veio.
 SQL_METAS = """
-    SELECT loja_origem, meta_receita
+    SELECT DISTINCT ON (loja_origem) loja_origem, meta_receita, ano_mes AS mes_origem
       FROM dim_metas_loja
-     WHERE ano_mes = %(ano_mes)s AND loja_origem = ANY(%(lojas)s)
+     WHERE ano_mes <= %(ano_mes)s AND meta_receita > 0
+       AND loja_origem = ANY(%(lojas)s)
+     ORDER BY loja_origem, ano_mes DESC
 """
 
 # Por (loja, anúncio, SKU): a unidade nunca mistura SKUs.
@@ -1747,7 +1751,7 @@ def ler_performance(engine, hoje, lojas, mkt=MARKETPLACE):
     ano_mes = fim.strftime('%Y-%m')
     dias_mes = calendar.monthrange(fim.year, fim.month)[1]
     for loja in lojas:
-        meta = pu.buscar_meta_loja(engine, loja, ano_mes)
+        meta = pu.buscar_meta_loja_vigente(engine, loja, ano_mes)
         modelo = (meta or {}).get('modelo_projecao') or 'Linear'
         df = pu.construir_tabela_performance(
             engine, loja, mkt, ano_mes, modelo, dias_vendas_override=fim.day,
@@ -2256,7 +2260,10 @@ def sinais_da_loja(sinais, loja, limite=MAX_SINAIS_POR_LOJA):
 def resumo_lojas(linhas_resumo, metas, lojas, hoje):
     j = janelas(hoje)
     por = {r[0]: r for r in linhas_resumo}
-    meta = {l: _f(m) for l, m in metas}
+    meta, meta_mes = {}, {}
+    for linha in metas:                       # (loja, meta[, mês de origem]) — C60
+        meta[linha[0]] = _f(linha[1])
+        meta_mes[linha[0]] = linha[2] if len(linha) > 2 else None
     import calendar
     dias_mes = calendar.monthrange(j['ontem'].year, j['ontem'].month)[1]
     out = {}
@@ -2270,6 +2277,7 @@ def resumo_lojas(linhas_resumo, metas, lojas, hoje):
             'var_ontem': (_f(ontem) / media - 1) if media > 0 else None,
             'mes': _f(mes),
             'meta': m if m else None,
+            'meta_mes': meta_mes.get(loja) if m else None,
             'pct_meta': (_f(mes) / m) if m else None,
             'esperado_linear': (m * j['ontem'].day / dias_mes) if m else None,
         }
@@ -2527,6 +2535,16 @@ AJUDA_DIA_FECHADO = ("Pode subir com pagamentos aprovados depois (boleto/Pix) e 
                      "com cancelamentos e devoluções.")
 
 
+def _rotulo_meta(r, ontem):
+    """'Meta do mês' ou, se a meta veio de outro mês (C60), 'Meta do mês (meta de
+    nov/2026, herdada)'."""
+    mes = r.get('meta_mes')
+    if not mes or str(mes) == ontem.strftime('%Y-%m'):
+        return "Meta do mês"
+    import performance_utils as pu
+    return f"Meta do mês ({pu.rotulo_meta_herdada(str(mes), ontem.strftime('%Y-%m'))})"
+
+
 def _render_resumo(st, loja, r, ontem, pendente=False, rotulo='carga pendente'):
     c1, c2, c3 = st.columns(3)
     if pendente:
@@ -2536,7 +2554,7 @@ def _render_resumo(st, loja, r, ontem, pendente=False, rotulo='carga pendente'):
         c2.metric("Mês até ontem", _brl(r['mes']), help=f"Pode faltar a carga de hoje. "
                   f"{AJUDA_DIA_FECHADO}")
         if r['meta']:
-            c3.metric("Meta do mês", _brl(r['meta']))
+            c3.metric(_rotulo_meta(r, ontem), _brl(r['meta']))
         else:
             c3.metric("Meta do mês", "não cadastrada", help="Cadastrar na aba Performance.")
         return
@@ -2547,7 +2565,7 @@ def _render_resumo(st, loja, r, ontem, pendente=False, rotulo='carga pendente'):
                    f"({_brl(r['media_mesmo_dia'])}).")
     c2.metric("Mês até ontem", _brl(r['mes']), help=f"Dias fechados. {AJUDA_DIA_FECHADO}")
     if r['meta']:
-        c3.metric("Meta do mês", _brl(r['meta']),
+        c3.metric(_rotulo_meta(r, ontem), _brl(r['meta']),
                   f"{r['pct_meta'] * 100:.0f}% atingido · esperado linear "
                   f"{_brl(r['esperado_linear'])}", delta_color='off')
     else:

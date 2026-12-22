@@ -2207,7 +2207,7 @@ class Amarelo(unittest.TestCase):
                             'proj_fat': 800.0, 'meta_fat': 1000.0},
                            {'codigo_anuncio': 'MLB2', 'meta_qtd': 0, 'performance': None,
                             'proj_fat': 0.0, 'meta_fat': 0.0}])
-        with mock.patch.object(pu, 'buscar_meta_loja',
+        with mock.patch.object(pu, 'buscar_meta_loja_vigente',
                                return_value={'modelo_projecao': 'Início Forte'}), \
              mock.patch.object(pu, 'construir_tabela_performance', return_value=df) as c:
             out = sd.ler_performance(object(), date(2026, 10, 8), [LPT])
